@@ -9,6 +9,7 @@ import { historyDialog, templateDialog, unlockPage, safetySettings, syncSettings
 import { download } from './files.js';
 import * as backup from './backup.js';
 import * as sync from './sync.js';
+import { takeAnswer } from './dropbox.js';
 import * as store from './store.js';
 import * as ai from './ai.js';
 
@@ -607,7 +608,7 @@ function aiSettings(redraw) {
   return h('section.setting',
     h('h2', 'AI'),
     h('label.switch', h('input', { type: 'checkbox', role: 'switch', id: 'ai-on', checked: s.ai, onchange: (e) => { set({ ai: e.target.checked, aiAsked: true }); document.getElementById('ai-on')?.focus(); } }), h('span', 'Use AI in Aurelius')),
-    h('p.hint', s.ai ? 'Notes are sent only when you ask something. Lock a note to keep it out entirely.' : sync.status.on ? 'AI is off. Your notes go only to your own sync repository, encrypted.' : 'AI is off. Nothing you write leaves this device.'),
+    h('p.hint', s.ai ? 'Notes are sent only when you ask something. Lock a note to keep it out entirely.' : sync.status.on ? 'AI is off. Your notes go only to your own storage, encrypted.' : 'AI is off. Nothing you write leaves this device.'),
     s.ai && preview && h('p.notice', 'This is a preview, so AI can’t connect here. Please don’t enter a key. It works in the full app.'),
     s.ai && !preview && h('fieldset', h('legend', 'Provider'),
       Object.entries(ai.PROVIDERS).map(([id, x]) => radio('provider', id, s.provider, id === 'local' ? x.name : `${x.name} (${x.company})`, (provider) => set({ provider })))),
@@ -737,6 +738,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 if (settings().theme !== 'system') applyTheme();
+const dropboxAnswer = takeAnswer();
 if (!preview && window.top !== window.self) {
   // Another site showing Aurelius inside its own page could trick someone into pressing things.
   main.replaceChildren(h('div.page', h('h1', 'Open Aurelius in its own tab'), h('p', h('a', { href: location.href, target: '_blank', rel: 'noopener' }, 'Open Aurelius'))));
@@ -757,7 +759,9 @@ if (!store.isPersistent()) toast('This browser isn’t allowing storage, so note
 if (!preview) {
   navigator.storage?.persist?.().catch(() => {});
   if (store.isPersistent()) {
-    sync.start({ flush, onError: (message) => toast(`Sync: ${message}`) });
+    sync.start({ flush, onError: (message) => toast(`Sync: ${message}`) })
+      .then(() => { if (dropboxAnswer?.error) throw new Error(dropboxAnswer.error); return dropboxAnswer && sync.signedIn(dropboxAnswer); })
+      .catch((err) => toast(err.message));
     backup.start();
   }
   if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});

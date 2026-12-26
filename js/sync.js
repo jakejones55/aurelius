@@ -1,5 +1,6 @@
-// Optional sync through a private GitHub repository the person owns.
-// Everything is encrypted here first, so GitHub only ever holds unreadable files.
+// Optional sync through storage the person owns: their Dropbox, or a private GitHub repository.
+// Everything is encrypted here first, so that service only ever holds unreadable files.
+import { dropbox, finishSignIn } from './dropbox.js';
 import * as store from './store.js';
 import { seal, unseal, useKey, wrapKey, unwrapKey, toBytes, toText, toBase64, fromBase64, zip, unzip } from './crypto.js';
 
@@ -136,7 +137,7 @@ async function merge(theirs, base, onChange) {
 export async function pass({ remote, key, state, onChange = () => {}, onState = async () => {} }) {
   let tree = await remote.list();
   const started = Object.keys(state.shards).length > 0;
-  if (tree.has(KEY_FILE) || started) if (tree.get(KEY_FILE) !== state.keySha) throw new Error('The notes in the sync repository were removed or replaced. Turn sync off and connect again.');
+  if (tree.has(KEY_FILE) || started) if (tree.get(KEY_FILE) !== state.keySha) throw new Error('The synced notes were removed or replaced in your storage. Turn sync off and connect again.');
   const open = async (path, sha) => unseal(key, await remote.read(sha), path);
 
   for (let i = 0; i < SHARDS; i++) {
@@ -145,7 +146,7 @@ export async function pass({ remote, key, state, onChange = () => {}, onState = 
       const sha = tree.get(path);
       if (sha && sha !== state.shards[i]) {
         const theirs = JSON.parse(toText(await unzip(await open(path, sha)))).map(store.cleanRecord).filter(Boolean);
-        if (!(await merge(theirs, state.base, onChange))) break; // GitHub answered with an older copy. The next pass will catch up.
+        if (!(await merge(theirs, state.base, onChange))) break; // The service answered with an older copy. The next pass will catch up.
         state.shards[i] = sha;
         await onState();
       }
@@ -185,19 +186,23 @@ export async function pass({ remote, key, state, onChange = () => {}, onState = 
   if (problems.length) throw problems[0];
 }
 
-/** Uses the key already in the repository, or puts a new one there. */
+/** Uses the key already in the storage, or puts a new one there. */
 export async function join(remote, passphrase) {
   const tree = await remote.list();
   const sha = tree.get(KEY_FILE);
   if (sha) return { raw: await unwrapKey(JSON.parse(toText(await remote.read(sha))), passphrase), keySha: sha, joined: true };
-  if ([...tree.keys()].some((p) => p.startsWith(`${DIR}/notes-`))) throw new Error('That repository holds synced notes, but their key is missing.');
+  if ([...tree.keys()].some((p) => p.startsWith(`${DIR}/notes-`))) throw new Error('That storage holds synced notes, but their key is missing.');
   const { raw, info } = await wrapKey(passphrase);
   return { raw, keySha: await remote.write(KEY_FILE, toBytes(JSON.stringify(info))), joined: false };
 }
 
 /* Running it */
 
-let config = null; // { repo, token, key }
+let config = null; // { kind: 'dropbox', appKey, refresh, key } or { repo, token, key }
+let pending = null; // Dropbox after signing in, before the passphrase
+const remoteFor = (c) => (c.kind === 'dropbox' ? dropbox(c, Conflict) : github(c));
+export const isDropbox = () => config?.kind === 'dropbox';
+export const isPending = () => pending !== null;
 let running = null;
 let timer = null;
 let failedBefore = false;
@@ -210,26 +215,45 @@ export const repoName = () => config?.repo || '';
 /** Accepts "owner/name" or a github.com address. */
 export const readRepo = (text) => text.trim().match(/^(?:https?:\/\/github\.com\/)?([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1] || '';
 
-export async function connect({ repo, token, passphrase }) {
-  const remote = github({ repo, token });
+/** Finishes a Dropbox sign-in. What is left is the passphrase, which connect() takes. */
+export async function signedIn(answer) {
+  pending = await finishSignIn(answer);
+  await store.setMeta('sync-pending', pending);
+  tell();
+}
+/** Whether another device already put notes there, so the passphrase is an existing one. */
+export const hasNotes = async () => (await remoteFor(pending).list()).has(KEY_FILE);
+export async function cancelPending() {
+  const was = pending;
+  pending = null;
+  await store.setMeta('sync-pending', null);
+  if (was) await remoteFor(was).leave().catch(() => {});
+  tell();
+}
+
+export async function connect({ passphrase, ...account }) {
+  const where = pending && !account.repo ? pending : account;
+  const remote = remoteFor(where);
   await remote.check();
   const { raw, keySha, joined } = await join(remote, passphrase);
-  config = { repo, token, key: toBase64(raw) };
+  config = { ...where, key: toBase64(raw) };
   await store.setMeta('sync-state', { keySha, base: {}, shards: {} });
   await store.setMeta('sync', config);
+  if (where === pending) { pending = null; await store.setMeta('sync-pending', null); }
   Object.assign(status, { on: true, last: 0, error: '' });
   tell();
   return joined;
 }
 
 export async function disconnect() {
-  const was = running;
+  const was = running, old = config;
   config = null;
   clearTimeout(timer);
   Object.assign(status, { on: false, busy: false, last: 0, error: '' });
   await was?.catch(() => {});
   await store.setMeta('sync', null);
   await store.setMeta('sync-state', null);
+  if (old?.kind === 'dropbox') await remoteFor(old).leave().catch(() => {}); // Offline: it can still be removed on dropbox.com.
   tell();
 }
 
@@ -249,7 +273,7 @@ export function syncNow() {
       await hooks.flush();
       const state = await store.getMeta('sync-state');
       if (!state || config !== mine) return;
-      const remote = github(mine);
+      const remote = remoteFor(mine);
       await remote.check();
       const onState = async () => { if (config === mine) await store.setMeta('sync-state', state); };
       await pass({ remote, key: await useKey(fromBase64(mine.key)), state, onChange: store.announce, onState });
@@ -280,6 +304,8 @@ const soon = () => {
 export async function start(given) {
   hooks = { ...hooks, ...given };
   const kept = await store.getMeta('sync');
+  pending = kept ? null : (await store.getMeta('sync-pending')) || null;
+  if (pending) tell();
   if (kept) {
     config = kept;
     status.on = true;

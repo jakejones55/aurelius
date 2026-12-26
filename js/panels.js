@@ -7,6 +7,7 @@ import { canEncrypt } from './crypto.js';
 import { templates, fill, NOTEBOOK } from './templates.js';
 import { flush } from './editor.js';
 import * as backup from './backup.js';
+import { APP_KEY, signIn } from './dropbox.js';
 import * as store from './store.js';
 import * as sync from './sync.js';
 
@@ -141,6 +142,49 @@ export function safetySettings() {
 
 const outside = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
 
+const dropboxKey = () => globalThis.AURELIUS_DROPBOX_KEY || APP_KEY;
+
+/** After signing in to Dropbox: a new passphrase on the first device, the same one on the others. */
+function passphraseStep(field, again) {
+  const box = h('div', h('p.hint', { role: 'status' }, 'Dropbox is connected. Looking for your notes…'));
+  const cancel = button('Cancel', async () => { await sync.cancelPending(); again(); }, 'button.quiet');
+  const load = async () => {
+    let known;
+    try { known = await sync.hasNotes(); } catch (err) {
+      box.replaceChildren(h('p.error', { role: 'alert' }, err.message), h('div.row', button('Try again', load), cancel));
+      return;
+    }
+    const message = h('p.error', { role: 'alert' });
+    const submit = h('button.primary', { type: 'submit' }, known ? 'Get my notes' : 'Start syncing');
+    const form = h('form', { onsubmit: async (e) => {
+      e.preventDefault();
+      const [first, second] = [...form.querySelectorAll('input')].map((x) => x.value);
+      if (!known && first.length < 10) { message.textContent = 'Use at least 10 characters. A few unrelated words work well.'; return; }
+      if (!known && first !== second) { message.textContent = 'The two don’t match.'; return; }
+      if (!first) return;
+      submit.disabled = true;
+      message.textContent = '';
+      try {
+        const joined = await sync.connect({ passphrase: first });
+        toast(joined ? 'Connected. Getting your notes.' : 'Connected. Sending your notes.');
+        again();
+        sync.syncNow();
+      } catch (err) {
+        message.textContent = err.message;
+        submit.disabled = false;
+      }
+    } },
+      known
+        ? field('sync-pass', 'Sync passphrase', { type: 'password' }, 'Your notes are here. Type the passphrase you chose on your first device.')
+        : [field('sync-pass', 'Choose a sync passphrase', { type: 'password' }, 'It encrypts your notes before they reach Dropbox. You need it on each new device. Nobody can reset it, so write it down.'),
+          field('sync-again', 'Type it again', { type: 'password' })],
+      message, h('div.row', submit, cancel));
+    box.replaceChildren(form);
+  };
+  load();
+  return [box];
+}
+
 export function syncSettings() {
   const said = () => (sync.status.busy ? 'Syncing…' : sync.status.error ? sync.status.error : sync.status.last ? `Last synced at ${clock(sync.status.last)}.` : 'Not synced yet.');
   const line = h('p.hint', { role: 'status' });
@@ -148,13 +192,15 @@ export function syncSettings() {
     if (!canEncrypt()) return [h('p.hint', 'Sync needs a secure (https) address.')];
     line.textContent = said();
     if (sync.status.on) return [
-      h('p.hint', 'Notes, images and notebooks are encrypted, then kept in ', outside(`https://github.com/${sync.repoName()}`, sync.repoName()), '. If a note changes on two devices at once, both versions are kept.'),
+      h('p.hint', 'Notes, images and notebooks stay on this device, with an encrypted copy in ', sync.isDropbox() ? 'your Dropbox' : outside(`https://github.com/${sync.repoName()}`, sync.repoName()), '. If a note changes on two devices at once, both versions are kept.'),
       line,
       h('div.row', button('Sync now', () => sync.syncNow()), button('Turn off on this device', async () => { await sync.disconnect(); again(); }, 'button.quiet'))];
 
+    const field = (id, label, props, ...hint) => h('div.field', h('label', { for: id }, label), h('input', { id, autocomplete: 'off', spellcheck: false, ...props }), hint.length ? h('p.hint', ...hint) : null);
+    if (sync.isPending()) return passphraseStep(field, again);
+
     const message = h('p.form-message', { role: 'status' });
     const submit = h('button.primary', { type: 'submit' }, 'Connect');
-    const field = (id, label, props, ...hint) => h('div.field', h('label', { for: id }, label), h('input', { id, autocomplete: 'off', spellcheck: false, ...props }), h('p.hint', ...hint));
     const form = h('form', { onsubmit: async (e) => {
       e.preventDefault();
       const value = (id) => form.querySelector(`#${id}`).value;
@@ -178,15 +224,20 @@ export function syncSettings() {
       field('sync-token', 'Access token', { type: 'password' }, outside('https://github.com/settings/personal-access-tokens/new', 'Make a fine-grained token'), ' for only that repository, with Contents set to “Read and write”.'),
       field('sync-pass', 'Sync passphrase', { type: 'password' }, 'Encrypts your notes before they are sent. Use the same one on every device. It can’t be reset, so write it down. The token is kept in this browser, and is encrypted only if you turn on Encryption below.'),
       h('div.row', submit), message);
-    return [
+    if (!dropboxKey()) return [
       h('p.hint', 'Keep notes the same on your phone and computer through a private GitHub repository you own. GitHub stores only encrypted files.'),
       h('details', h('summary', 'Set up sync'), form)];
+    return [
+      h('p.hint', 'Notes stay on this device. Connect your Dropbox to keep an encrypted copy there, so they survive a lost phone and appear on your other devices. Aurelius can only use its own folder.'),
+      h('div.row', button('Connect Dropbox', async () => { await flush(); await signIn(dropboxKey()); }, 'button.primary')),
+      h('details', h('summary', 'Use GitHub instead'), form)];
   });
-  let wasOn = sync.status.on;
+  const stage = () => `${sync.status.on} ${sync.isPending()}`;
+  let shown = stage();
   const stop = sync.onStatus(() => {
     if (!el.isConnected) { stop(); return; }
     line.textContent = said();
-    if (wasOn !== sync.status.on) { wasOn = sync.status.on; redraw(); }
+    if (shown !== stage()) { shown = stage(); redraw(); }
   });
   return el;
 }

@@ -38,6 +38,56 @@ function fakeGitHub() {
   return gh;
 }
 
+/** Just enough of Dropbox: signing in with PKCE, and files with revisions. */
+function fakeDropbox() {
+  const files = new Map(), blobs = new Map(), codes = new Map();
+  const db = { files, blobs, n: 0, refreshes: 0, revoked: 0, expire: false, slow: 0 };
+  db.handle = async (route) => {
+    const req = route.request(), url = new URL(req.url()), sent = req.headers();
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type,dropbox-api-arg', 'access-control-allow-methods': '*', 'access-control-expose-headers': 'retry-after' };
+    const json = (status, body, more = {}) => route.fulfill({ status, headers: { ...headers, ...more }, contentType: 'application/json', body: JSON.stringify(body) });
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const q = url.searchParams;
+    if (url.pathname === '/oauth2/authorize') {
+      assert.equal(q.get('client_id'), 'testkey');
+      assert.equal(q.get('token_access_type'), 'offline');
+      const code = `code${++db.n}`;
+      codes.set(code, [q.get('code_challenge'), q.get('redirect_uri')]);
+      return route.fulfill({ status: 302, headers: { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state'))}` } });
+    }
+    if (url.pathname === '/oauth2/token') {
+      const f = new URLSearchParams(req.postData());
+      if (f.get('grant_type') === 'refresh_token') { db.refreshes++; return f.get('refresh_token') === 'lasting' ? json(200, { access_token: 'short', expires_in: 14400 }) : json(400, {}); }
+      const [challenge, back] = codes.get(f.get('code')) || [];
+      codes.delete(f.get('code'));
+      const right = createHash('sha256').update(f.get('code_verifier')).digest('base64url') === challenge && back === f.get('redirect_uri');
+      return right ? json(200, { access_token: 'short', refresh_token: 'lasting', expires_in: 14400 }) : json(400, {});
+    }
+    if (sent.authorization !== 'Bearer short') return json(401, {});
+    if (db.expire) { db.expire = false; return json(401, { error_summary: 'expired_access_token/' }); }
+    if (db.slow) { db.slow--; return json(429, { error_summary: 'too_many_write_operations/' }, { 'retry-after': '1' }); }
+    const arg = sent['dropbox-api-arg'] && JSON.parse(sent['dropbox-api-arg']);
+    if (url.pathname.endsWith('/token/revoke')) { db.revoked++; return json(200, null); }
+    if (url.pathname.endsWith('/list_folder')) {
+      const all = [...files].map(([p, rev]) => ({ '.tag': 'file', path_display: p, rev }));
+      return all.length ? json(200, { entries: all.slice(0, 5), has_more: all.length > 5, cursor: '5' }) : json(409, { error_summary: 'path/not_found/..' });
+    }
+    if (url.pathname.endsWith('/list_folder/continue')) {
+      const from = Number(req.postDataJSON().cursor), all = [...files].map(([p, rev]) => ({ '.tag': 'file', path_display: p, rev }));
+      return json(200, { entries: all.slice(from, from + 5), has_more: all.length > from + 5, cursor: String(from + 5) });
+    }
+    if (url.pathname.endsWith('/download')) return route.fulfill({ status: 200, headers, body: blobs.get(arg.path.replace('rev:', '')) });
+    if (url.pathname.endsWith('/upload')) {
+      if ((files.get(arg.path) || undefined) !== arg.mode.update) return json(409, { error_summary: 'path/conflict/file/..' });
+      const rev = `r${++db.n}`;
+      files.set(arg.path, rev); blobs.set(rev, req.postDataBuffer());
+      return json(200, { rev });
+    }
+    return json(404, {});
+  };
+  return db;
+}
+
 (async () => {
   const server = spawn(process.execPath, [join(__dirname, '..', 'serve.mjs')], { env: { ...process.env, PORT }, stdio: 'pipe' });
   await new Promise((ok) => server.stdout.once('data', ok));
@@ -279,6 +329,64 @@ function fakeGitHub() {
       await page.route('**/frame.html', (r) => r.fulfill({ contentType: 'text/html', body: `<iframe src="${HOME}"></iframe>` }));
       await page.goto(`${HOME}frame.html`);
       await page.frameLocator('iframe').locator('h1:text("in its own tab")').waitFor();
+    },
+
+    async 'Dropbox: sign in, sync two devices, recover from hiccups, disconnect'() {
+      const db = fakeDropbox();
+      const phone = async () => {
+        const page = await device(null);
+        await page.context().route(/^https:\/\/(www\.dropbox|api\.dropboxapi|content\.dropboxapi)\.com\//, db.handle);
+        await page.addInitScript(() => { globalThis.AURELIUS_DROPBOX_KEY = 'testkey'; });
+        await page.reload();
+        return page;
+      };
+      const signIn = async (page) => {
+        await go(page, 'options');
+        await page.click('text="Connect Dropbox"');
+        await page.waitForSelector('#sync-pass');
+        assert.doesNotMatch(page.url(), /code=|state=/);
+      };
+      const [a, b] = await Promise.all([phone(), phone()]);
+      await write(a, 'Garden', 'secret tomatoes');
+      await signIn(a);
+      await a.reload(); // Leaving at this step must not lose the sign-in.
+      await a.fill('#sync-pass', PASS);
+      await a.fill('#sync-again', PASS);
+      await a.click('text="Start syncing"');
+      await synced(a);
+      for (const [path, rev] of db.files) assert.doesNotMatch(path + db.blobs.get(rev).toString('latin1'), /tomatoes|Garden/);
+      await signIn(b);
+      await b.fill('#sync-pass', 'not this one');
+      await b.click('text="Get my notes"');
+      await b.waitForSelector('.error:text("isn’t right")');
+      await b.fill('#sync-pass', PASS);
+      await b.click('text="Get my notes"');
+      await synced(b);
+      assert.deepEqual(await bodies(b), ['Garden|secret tomatoes']);
+
+      for (const [page, text] of [[a, 'from a'], [b, 'from b']]) {
+        await open(page, 'Garden');
+        await page.click('text="Edit"');
+        await page.fill('#note-body', text);
+        await page.waitForSelector('.saved:text-is("Saved")');
+      }
+      db.expire = true;
+      await sync(a);
+      db.slow = 1;
+      await sync(b); await sync(a); await sync(b);
+      assert.deepEqual(await bodies(a), ['Garden (other version)|from a', 'Garden|from b']);
+      assert.deepEqual(await bodies(b), await bodies(a));
+
+      await go(a, 'options');
+      await a.click('text="Turn off on this device"');
+      await a.waitForSelector('text="Connect Dropbox"');
+      assert.equal(db.revoked, 1);
+      assert.equal((await bodies(a)).length, 2, 'notes stay on the device');
+
+      // An answer that was not asked for is refused.
+      await a.goto(`${HOME}?code=evil&state=evil`);
+      await a.waitForSelector('#toast:has-text("wasn’t started here")');
+      assert.doesNotMatch(a.url(), /evil/);
     },
 
     async 'two tabs agree about encryption'() {

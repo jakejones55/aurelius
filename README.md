@@ -51,19 +51,34 @@ When it is on, you bring your own key for Claude or OpenAI, or point it at a mod
 - Notes are stored in the browser. Without sync they are on that one device only, so Aurelius reminds you to save a backup. Chrome and Edge on a computer can save one to a folder each day you use it.
 - Notes are not encrypted unless you turn on Encryption in Settings. Then notes, files, versions and backups need your passphrase. A forgotten passphrase can't be reset. Dates of daily notes stay visible in the browser's storage.
 - The AI key is never encrypted, and is left out of backups and sync.
-- The sync token is kept in the browser too, and is encrypted only while Encryption is on. If you lose a device, delete its token on GitHub.
+- The sync token is kept in the browser too, and is encrypted only while Encryption is on. If you lose a device, remove Aurelius from your connected apps on Dropbox, or delete its token on GitHub.
 - Every site on the same address shares browser storage. On `name.github.io`, only publish other projects you trust.
 - Earlier versions stay on the device where they were made.
 
 ## Sync
 
-Sync keeps devices the same through a **private GitHub repository you own**. There is no Aurelius server.
+Notes always live on the device. Sync adds an encrypted copy in **storage you own**, which also keeps your devices the same. There is no Aurelius server.
+
+### Dropbox
+
+Press Connect Dropbox in Settings, sign in, and choose a sync passphrase. On other devices do the same, with the same passphrase. Aurelius can only use its own folder there.
+
+Whoever hosts Aurelius sets this up once, at https://www.dropbox.com/developers/apps:
+
+1. Create an app with **Scoped access** and **App folder**.
+2. Under Permissions, turn on `files.metadata.read`, `files.content.read` and `files.content.write`.
+3. Under OAuth 2, add the exact address of the site as a redirect URI, such as `https://name.github.io/aurelius/`, and allow public clients (PKCE).
+4. Put the **App key** in `APP_KEY` in `js/dropbox.js`. It is public by design. Never put the App secret anywhere in this code.
+
+Until there is a key, the button is hidden. Dropbox limits how many people can use a new app until it has approved it.
+
+### GitHub
 
 1. Make a new, empty, private repository just for notes. Don't use the one that holds this code.
 2. Make a fine-grained access token for only that repository, with Contents set to "Read and write".
 3. In Settings, Sync, enter both and a sync passphrase. Do the same on each device, with the same passphrase.
 
-Everything is encrypted on your device first. GitHub can see when you sync and how large the files are, but not what they say. Because Git keeps history, notes and files you delete remain there, encrypted, until you delete the repository. When a note changes on two devices before they sync, the newer one stays and the other is kept beside it as "(other version)".
+Everything is encrypted on your device first. Dropbox or GitHub can see when you sync and how large the files are, but not what they say. On GitHub, because Git keeps history, notes and files you delete remain there, encrypted, until you delete the repository. When a note changes on two devices before they sync, the newer one stays and the other is kept beside it as "(other version)".
 
 ## Where things are
 
@@ -73,7 +88,7 @@ Everything is encrypted on your device first. GitHub can see when you sync and h
 | `js/editor.js` | Writing and reading a note |
 | `js/ask.js`, `js/ai.js` | The Ask panel, and the AI providers |
 | `js/store.js` | Saving, search, trash, backup |
-| `js/sync.js`, `js/crypto.js` | Sync and merging, and encryption |
+| `js/sync.js`, `js/dropbox.js`, `js/crypto.js` | Sync and merging, Dropbox, and encryption |
 | `js/backup.js`, `js/files.js`, `js/templates.js` | Backups, images and files, templates |
 | `js/panels.js` | Dialogs and settings for the features above |
 | `js/markdown.js` | Markdown to safe HTML |
