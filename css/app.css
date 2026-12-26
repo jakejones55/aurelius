@@ -4,22 +4,22 @@
 @font-face { font-family: "National Park"; src: url(../fonts/national-park-regular.woff) format("woff"); font-display: swap; }
 @font-face { font-family: "National Park"; src: url(../fonts/national-park-bold.woff) format("woff"); font-weight: 700; font-display: swap; }
 
-/* River: deep teal, wet slate, sand and copper. Each color is light-dark(light theme, dark theme). */
+/* Sagebrush: dusty greens, clay pink, mauve and desert rose. Each color is light-dark(light theme, dark theme). */
 :root {
   color-scheme: light dark;
-  --ground: light-dark(#f1f4f3, #151d20);
-  --shade: light-dark(#dfe7e6, #1e292d);
-  --raised: light-dark(#fbfdfc, #253237);
-  --line: light-dark(#c3d0cf, #38484d);
-  --ink: light-dark(#18282d, #e1eaea);
-  --soft: light-dark(#4d6066, #a1b3b6);
-  --accent: light-dark(#1f5866, #86c0cc);
-  --on-accent: light-dark(#fbfdfc, #151d20);
-  --marker: light-dark(#b5653a, #d98a5e);
-  --layer-daily: light-dark(#5b93a0, #4f8896);
-  --layer-note: light-dark(#b3a17c, #b8a67f);
-  --layer-journal: light-dark(#44545b, #71858d);
-  --prompt: light-dark(#2b4a54, #28424b);
+  --ground: light-dark(#e6eae0, #19201c);
+  --shade: light-dark(#d5dccd, #232c27);
+  --raised: light-dark(#f5f7f1, #2e3832);
+  --line: light-dark(#b9c3b1, #435048);
+  --ink: light-dark(#1e2a23, #e3eae3);
+  --soft: light-dark(#4b594f, #a6b5aa);
+  --accent: light-dark(#33513f, #a6ccb0);
+  --on-accent: light-dark(#f5f7f1, #19201c);
+  --marker: light-dark(#a8455a, #de8697);
+  --layer-daily: light-dark(#7f9c86, #789680);
+  --layer-note: light-dark(#c79a94, #c2958f);
+  --layer-journal: light-dark(#6b5560, #8e7482);
+  --prompt: light-dark(#6a4453, #553945);
   --alert: light-dark(#8c2f2a, #eba195);
   --serif: Cardo, "Iowan Old Style", Palatino, Georgia, serif;
   --sans: "National Park", "Avenir Next", system-ui, sans-serif;
@@ -211,12 +211,12 @@ main { padding: env(safe-area-inset-top, 0px) 20px calc(var(--bar) + 56px); }
 .related, .month { margin-top: 44px; }
 .related h2, .month h2 { font: 700 16px/1.4 var(--sans); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .empty { display: grid; justify-items: start; gap: 16px; padding: 28px 0; max-width: 46ch; color: var(--soft); }
-.prompt-box { margin: 0 -20px; padding: 26px 20px 20px; background: var(--prompt); color: #fbfdfc; }
+.prompt-box { margin: 0 -20px; padding: 26px 20px 20px; background: var(--prompt); color: #f5f7f1; }
 .prompt { font: italic 400 25px/1.35 var(--serif); margin-bottom: 18px; text-wrap: balance; }
-.prompt-box button { border-color: rgb(251 253 252 / .55); color: inherit; }
+.prompt-box button { border-color: rgb(245 247 241 / .55); color: inherit; }
 .prompt-box .quiet { border-color: transparent; }
-.prompt-box button:hover { background: rgb(251 253 252 / .14); }
-.prompt-box :focus-visible { outline-color: #fbfdfc; }
+.prompt-box button:hover { background: rgb(245 247 241 / .14); }
+.prompt-box :focus-visible { outline-color: #f5f7f1; }
 .welcome { display: grid; gap: 10px; margin: 0 -20px 20px; padding: 20px; background: var(--shade); }
 .welcome h2 { font: 400 24px/1.3 var(--serif); }
 .welcome p { color: var(--soft); max-width: 62ch; }
@@ -242,8 +242,8 @@ legend { padding: 0; margin-bottom: 4px; }
 .form-message:empty { display: none; }
 
 /* Dialogs and messages */
-dialog { border: 0; padding: 0; color: var(--ink); background: var(--raised); border-radius: 14px; box-shadow: 0 12px 50px rgb(24 40 45 / .3); }
-dialog::backdrop { background: rgb(21 29 32 / .5); }
+dialog { border: 0; padding: 0; color: var(--ink); background: var(--raised); border-radius: 14px; box-shadow: 0 12px 50px rgb(30 42 35 / .3); }
+dialog::backdrop { background: rgb(25 32 28 / .5); }
 .capture-box { width: min(620px, 100vw - 24px); margin: max(12px, env(safe-area-inset-top, 0px)) auto auto; }
 .capture-top { display: flex; align-items: center; padding: 8px 8px 8px 20px; border-bottom: 1px solid var(--line); }
 .capture-top input { flex: 1; padding: 6px 0; border: 0; background: none; font: 400 21px/1.4 var(--serif); }
