@@ -1,6 +1,6 @@
-import { h, icon, iconButton, toast, confirmDialog } from './ui.js';
+import { h, icon, iconButton, toast, confirmDialog, askText } from './ui.js';
 import { toKey, isKey, addDays, longDate, fullDate, shortDate, monthYear, weekdayShort, clock, fromKey, stripDays } from './dates.js';
-import { excerpt, countWords } from './markdown.js';
+import { excerpt, countWords, extractTags } from './markdown.js';
 import { settings, update, applyTheme } from './settings.js';
 import { editor, flush, isEditing } from './editor.js';
 import { openAsk, closeAsk, leaveNote } from './ask.js';
@@ -13,6 +13,7 @@ const nav = document.getElementById('nav');
 const preview = globalThis.AURELIUS_PREVIEW || null;
 let open = null; // { note, setBody } while a note is on screen
 let shownDay = toKey();
+let place = {}; // the notebook or tag last looked at, so the side list and new notes match it
 let fresh = null; // id of a note that was just created, so it opens ready to type
 
 /* Navigation */
@@ -38,6 +39,7 @@ function followWiki(title) {
   const found = store.byTitle(title);
   return found ? openNote(found) : create('note', { title });
 }
+const bookRoute = (name) => (name ? `notebook-${encodeURIComponent(name)}` : 'unfiled');
 const openTag = (tag) => go(`tag-${encodeURIComponent(tag)}`);
 const askHooks = { openNote, onWiki: followWiki, goSettings: () => go('options') };
 
@@ -46,12 +48,15 @@ async function show() {
   leaveNote();
   dropEmpty();
   open = null;
-  const route = location.hash.slice(1) || 'today';
+  const route = location.hash.slice(1) || 'notes';
   let page;
+  if (/^(today|day-|journal)/.test(route)) place = {};
   if (route === 'today') page = dayPage(toKey());
   else if (route.startsWith('day-') && isKey(route.slice(4))) page = dayPage(route.slice(4));
   else if (route.startsWith('note-') && store.get(route.slice(5)) && !store.get(route.slice(5)).deleted) page = notePage(store.get(route.slice(5)));
-  else if (route.startsWith('tag-')) page = notesPage(safeDecode(route.slice(4)));
+  else if (route.startsWith('tag-')) page = notesPage({ tag: safeDecode(route.slice(4)) });
+  else if (route.startsWith('notebook-') && store.findNotebook(safeDecode(route.slice(9)))) page = notesPage({ notebook: store.findNotebook(safeDecode(route.slice(9))) });
+  else if (route === 'unfiled') page = notesPage({ notebook: '' });
   else if (route === 'notes') page = notesPage();
   else if (route === 'journal') page = journalPage();
   else if (route === 'options') page = settingsPage();
@@ -76,12 +81,17 @@ function drawNav(route) {
     : route === 'journal' || open?.note.type === 'journal' ? 'journal'
       : route === 'options' || route === 'trash' ? route : 'notes';
   const link = (id, label) => h('a', { href: `#${id}`, 'aria-current': current === id ? 'page' : null }, icon(id === 'options' ? 'settings' : id), h('span', label));
-  const tags = store.allTags().slice(0, 12);
+  const inside = open?.note.type === 'note' ? open.note.notebook : route.startsWith('notebook-') ? place.notebook : null;
+  const books = store.notebooks();
+  const tags = store.allTags().slice(0, 8);
   nav.replaceChildren(...[
-    h('a.brand', { href: '#today' }, 'Aurelius'),
+    h('a.brand', { href: '#notes' }, 'Aurelius'),
     h('button.capture', { type: 'button', onclick: () => capture() }, icon('plus'), h('span', 'Write or find'), h('kbd', /Mac|iP/.test(navigator.platform) ? '⌘K' : 'Ctrl K')),
-    link('today', 'Today'), link('notes', 'Notes'), link('journal', 'Journal'),
-    tags.length ? h('div.nav-tags', h('h2', 'Tags'), tags.map(([t, n]) => h('a', { href: `#tag-${encodeURIComponent(t)}` }, `#${t}`, h('span', String(n))))) : null,
+    link('notes', 'Notes'), link('today', 'Today'), link('journal', 'Journal'),
+    h('div.nav-group',
+      h('div.nav-title', h('h2', 'Notebooks'), iconButton('plus', 'New notebook', newNotebook)),
+      books.map(([name, n]) => dropTarget(h('a', { href: `#${bookRoute(name)}`, 'aria-current': name === inside ? 'true' : null }, cover(name), h('span.name', name), h('span.count', String(n))), name))),
+    tags.length ? h('div.nav-group', h('div.nav-title', h('h2', 'Tags')), tags.map(([t, n]) => h('a', { href: `#tag-${encodeURIComponent(t)}` }, h('span.name', `#${t}`), h('span.count', String(n))))) : null,
     h('div.nav-foot',
       settings().ai && h('button.nav-ask', { type: 'button', onclick: ask }, icon('ask'), h('span', 'Ask')),
       link('trash', 'Trash'), link('options', 'Settings')),
@@ -100,14 +110,73 @@ function mobileTop(...actions) {
       h('a.icon-button.only-small', { href: '#options', 'aria-label': 'Settings', title: 'Settings' }, icon('settings'))));
 }
 
-function row(n) {
+function row(n, { where = true } = {}) {
   const when = n.type === 'note' ? shortDate(n.updated) : shortDate(n.date);
-  return h('li', h('a.row-link', { href: `#${routeFor(n)}` },
+  const link = h('a.row-link', { href: `#${routeFor(n)}` },
     h('span.row-title', nameOf(n), n.pinned && icon('pin'), n.private && settings().ai && icon('lock')),
     h('span.row-text', excerpt(n.body) || 'Nothing written yet'),
-    h('span.row-date', when)));
+    h('span.row-date', when),
+    where && n.notebook && h('span.row-book', cover(n.notebook), n.notebook));
+  if (n.type === 'note') link.addEventListener('dragstart', (e) => e.dataTransfer.setData('application/x-aurelius-note', n.id));
+  return h('li', link);
 }
-const rows = (list) => h('ul.rows', list.map(row));
+const rows = (list, options) => h('ul.rows', list.map((n) => row(n, options)));
+
+/* Notebooks */
+
+/** A small notebook cover. Colors go round in the order notebooks were made. */
+function cover(name) {
+  const color = name ? Math.max(0, store.notebookIndex(name)) % 5 : 'none';
+  return h(`span.cover.cover-${color}`, { 'aria-hidden': 'true' });
+}
+
+async function newNotebook() {
+  const name = await askText({ title: 'New notebook', label: 'Name', action: 'Create notebook' });
+  if (name) go(bookRoute(store.addNotebook(name)));
+}
+
+/** Lets a note be dragged onto a notebook on a computer. Phones use Select or the picker on the note. */
+function dropTarget(el, name) {
+  const holds = (e) => e.dataTransfer.types.includes('application/x-aurelius-note');
+  el.addEventListener('dragover', (e) => { if (holds(e)) { e.preventDefault(); el.classList.add('over'); } });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', (e) => {
+    e.preventDefault();
+    el.classList.remove('over');
+    const note = store.get(e.dataTransfer.getData('application/x-aurelius-note'));
+    if (note) moveNotes([note], name);
+  });
+  return el;
+}
+
+async function moveNotes(list, name) {
+  await flush();
+  const before = list.map((n) => [n, n.notebook || '']);
+  for (const n of list) await store.move(n, name);
+  await show();
+  toast(`Moved ${list.length === 1 ? `“${nameOf(list[0])}”` : `${list.length} notes`} to ${name || 'no notebook'}`, {
+    label: 'Undo',
+    run: async () => { for (const [n, old] of before) await store.move(n, old); show(); },
+  });
+}
+
+/** A menu of notebooks that can also make a new one. */
+function bookPicker({ id, value, first, onpick }) {
+  const select = h('select', { id, 'aria-label': 'Notebook', onchange: async () => {
+    let name = select.value;
+    if (name === '+') {
+      name = await askText({ title: 'New notebook', label: 'Name', action: 'Create notebook' });
+      if (!name) { select.value = value === undefined ? '?' : `=${value}`; return; }
+      name = `=${store.addNotebook(name)}`;
+    }
+    onpick(name.slice(1));
+  } },
+    first && h('option', { value: '?', disabled: true, selected: true }, first),
+    h('option', { value: '=', selected: value === '' }, 'No notebook'),
+    store.notebooks().map(([name]) => h('option', { value: `=${name}`, selected: name === value }, name)),
+    h('option', { value: '+' }, 'New notebook…'));
+  return select;
+}
 
 function noteActions(note, refresh) {
   const toggle = (field, name, on, off) => {
@@ -207,7 +276,6 @@ function welcome() {
 /* One note or journal entry */
 
 function notePage(note) {
-  const back = note.type === 'journal' ? 'journal' : 'notes';
   const ed = editor(note, {
     title: note.type === 'journal' ? longDate(note.date) : 'Untitled',
     placeholder: note.type === 'journal' ? 'Write freely. This is only for you.' : 'Start writing. Use #tags and [[note titles]] to connect things.',
@@ -216,35 +284,160 @@ function notePage(note) {
   });
   fresh = null;
   open = { note, setBody: ed.setBody };
-  return h('div.page', { 'data-title': nameOf(note) },
-    h('a.back', { href: `#${back}` }, icon('left'), back === 'journal' ? 'Journal' : 'Notes'),
-    mobileTop(noteActions(note, () => go(back))),
-    h('p.meta', note.type === 'journal' ? `${fullDate(note.date)}, ${clock(note.created)}` : `Created ${fullDate(note.date)}`),
+  const isNote = note.type === 'note';
+  if (isNote && place.notebook !== undefined && place.notebook !== (note.notebook || '')) place = {};
+  const backTo = !isNote ? 'journal' : place.notebook !== undefined ? bookRoute(place.notebook) : place.tag ? `tag-${encodeURIComponent(place.tag)}` : 'notes';
+  const backName = !isNote ? 'Journal' : place.notebook !== undefined ? place.notebook || 'No notebook' : place.tag ? `#${place.tag}` : 'Notes';
+  const page = h('div.page', { 'data-title': nameOf(note) },
+    h('a.back', { href: `#${backTo}` }, icon('left'), h('span', backName)),
+    mobileTop(noteActions(note, () => go(backTo))),
+    isNote
+      ? h('div.filed', cover(note.notebook || ''), bookPicker({ id: 'note-notebook', value: note.notebook || '', onpick: (name) => moveNotes([note], name) }), h('span', `Created ${shortDate(note.date)}`))
+      : h('p.meta', `${fullDate(note.date)}, ${clock(note.created)}`),
     ed.el, mentionsOf(note));
+  if (!isNote) return page;
+
+  // On wide screens the notes around this one stay in view.
+  const near = store.search('', { type: 'note', ...place, sort: settings().sort });
+  const side = h('aside.beside', { 'aria-label': backName },
+    h('header', h('h2', backName), iconButton('plus', 'New note', () => createHere())),
+    rows(near, { where: place.notebook === undefined }));
+  for (const a of side.querySelectorAll('.row-link')) if (a.hash === `#note-${note.id}`) a.setAttribute('aria-current', 'page');
+  return h('div.split', { 'data-title': nameOf(note) }, side, page);
 }
+
+const createHere = (fields = {}) => create('note', {
+  ...(place.notebook ? { notebook: place.notebook } : {}),
+  ...(place.tag ? { body: `\n\n#${place.tag}` } : {}),
+  ...fields,
+});
 
 /* Lists */
 
-function notesPage(tag) {
-  const results = h('div');
-  const input = h('input.search', { type: 'search', id: 'search', placeholder: tag ? `Search in #${tag}` : 'Search everything', 'aria-label': 'Search', autocomplete: 'off', oninput: () => draw() });
+function notesPage(at = {}) {
+  place = at;
+  const { notebook } = at;
+  const everything = notebook === undefined && !at.tag;
+  const heading = at.tag ? `#${at.tag}` : notebook === undefined ? 'Notes' : notebook || 'No notebook';
+  const scope = store.search('', { type: at.tag ? undefined : 'note', notebook, tag: at.tag });
+  let tag = at.tag;
+  let picked = null; // a Set of ids while selecting
+
+  const results = h('div.results');
+  const input = h('input.search', { type: 'search', id: 'search', placeholder: everything ? 'Search everything' : `Search in ${heading}`, 'aria-label': 'Search', autocomplete: 'off', oninput: () => draw() });
+
+  const chips = everything || notebook !== undefined
+    ? h('div.chips', { role: 'group', 'aria-label': 'Filter by tag' }, store.allTags(scope).slice(0, 12).map(([t]) =>
+        h('button', { type: 'button', 'aria-pressed': 'false', onclick: (e) => {
+          tag = tag === t ? undefined : t;
+          for (const b of chips.children) b.setAttribute('aria-pressed', String(b === e.currentTarget && tag === t));
+          draw();
+        } }, `#${t}`)))
+    : null;
+
+  const sort = h('select', { id: 'sort', 'aria-label': 'Sort by', onchange: () => { update({ sort: sort.value }); draw(); } },
+    [['edited', 'Last edited'], ['created', 'Newest'], ['title', 'A to Z']].map(([v, l]) => h('option', { value: v, selected: v === settings().sort }, l)));
+  const viewButton = () => {
+    const cards = settings().view === 'cards';
+    return iconButton(cards ? 'list' : 'cards', cards ? 'Show as list' : 'Show as cards', () => {
+      update({ view: cards ? 'list' : 'cards' });
+      const next = viewButton();
+      tools.querySelector('.view').replaceChildren(next);
+      next.focus();
+      draw();
+    });
+  };
+  const select = h('button.quiet', { type: 'button', onclick: () => { picked = picked ? null : new Set(); draw(); } }, 'Select');
+  const tools = h('div.list-tools', sort, h('span.view', viewButton()), select);
+  const bar = h('div.select-bar', { role: 'toolbar', 'aria-label': 'Selected notes' });
+
+  const chosen = () => [...picked].map((id) => store.get(id)).filter(Boolean);
+  function drawBar() {
+    bar.hidden = !picked;
+    select.textContent = picked ? 'Cancel' : 'Select';
+    if (!picked) return;
+    const none = !picked.size;
+    const mover = bookPicker({ id: 'move-to', first: 'Move to…', onpick: (name) => moveNotes(chosen(), name) });
+    mover.disabled = none;
+    const pinned = !none && chosen().every((n) => n.pinned);
+    bar.replaceChildren(
+      h('span', { role: 'status' }, `${picked.size} selected`), mover,
+      h('button', { type: 'button', disabled: none, onclick: async () => {
+        for (const n of chosen()) { n.pinned = !pinned; await store.save(n, { touch: false }); }
+        show();
+      } }, pinned ? 'Unpin' : 'Pin'),
+      h('button', { type: 'button', disabled: none, onclick: async () => {
+        const gone = [];
+        for (const n of chosen()) gone.push(await store.trash(n));
+        await show();
+        toast(`Moved ${gone.length} ${gone.length === 1 ? 'note' : 'notes'} to trash`, { label: 'Undo', run: async () => { for (const n of gone) await store.restore(n); show(); } });
+      } }, 'Trash'));
+  }
+
+  const pickRow = (n) => h('li', h('label.row-link.pick',
+    h('input', { type: 'checkbox', checked: picked.has(n.id), onchange: (e) => { if (e.target.checked) picked.add(n.id); else picked.delete(n.id); drawBar(); } }),
+    h('span', h('span.row-title', nameOf(n)), n.notebook && notebook === undefined && h('span.row-book', cover(n.notebook), n.notebook))));
+
   function draw() {
     const q = input.value.trim();
-    const list = store.search(q, { tag, type: q || tag ? undefined : 'note' });
-    if (list.length) { results.replaceChildren(rows(list)); return; }
+    const list = store.search(q, { tag, notebook, type: at.tag || (q && everything) ? undefined : 'note', sort: settings().sort });
+    drawBar();
+    results.classList.toggle('as-cards', settings().view === 'cards' && !picked);
+    tools.hidden = !scope.length;
+    if (picked) {
+      results.replaceChildren(h('ul.rows', list.filter((n) => n.type === 'note').map(pickRow)));
+      return;
+    }
+    if (list.length) {
+      const options = { where: notebook === undefined };
+      const pins = q ? [] : list.filter((n) => n.pinned);
+      const rest = q ? list : list.filter((n) => !n.pinned);
+      results.replaceChildren(...[
+        pins.length && h('section', h('h2', 'Pinned'), rows(pins, options)),
+        rest.length && h('section', pins.length ? h('h2', 'Everything else') : null, rows(rest, options)),
+      ].filter(Boolean));
+      return;
+    }
     results.replaceChildren(h('div.empty',
-      h('p', q ? `Nothing matches “${q}”.` : 'Notes are for anything that outlives a single day: ideas, lists, plans, reference.'),
-      h('button.primary', { type: 'button', onclick: () => create('note', { title: q }) }, q ? `Create “${q}”` : 'Write your first note')));
+      h('p', q ? `Nothing matches “${q}”.` : everything ? 'Notes are for anything that outlives a single day: ideas, lists, plans, reference.' : 'No notes here yet.'),
+      h('button.primary', { type: 'button', onclick: () => createHere(q ? { title: q } : {}) }, q ? `Create “${q}”` : 'Write the first one')));
   }
   draw();
-  return h('div.page', { 'data-title': tag ? `#${tag}` : 'Notes' },
-    tag && h('a.back', { href: '#notes' }, icon('left'), 'Notes'),
+
+  const books = store.notebooks();
+  const loose = store.search('', { type: 'note', notebook: '' }).length;
+  const shelf = everything && h('section.shelf',
+    h('h2', 'Notebooks'),
+    h('div.books',
+      books.map(([name, n]) => dropTarget(h('a.book', { href: `#${bookRoute(name)}` }, cover(name), h('span.name', name), h('span.count', `${n} ${n === 1 ? 'note' : 'notes'}`)), name)),
+      loose > 0 && books.length > 0 && h('a.book', { href: '#unfiled' }, cover(''), h('span.name', 'No notebook'), h('span.count', `${loose} ${loose === 1 ? 'note' : 'notes'}`)),
+      h('button.book.new-book', { type: 'button', onclick: newNotebook }, icon('plus'), h('span.name', 'New notebook'))));
+
+  const manage = notebook && [
+    h('button.quiet', { type: 'button', onclick: async () => {
+      const name = await askText({ title: 'Rename notebook', label: 'Name', value: notebook, action: 'Rename' });
+      if (!name || name === notebook) return;
+      try { go(bookRoute(await store.renameNotebook(notebook, name))); } catch (err) { toast(err.message); }
+    } }, 'Rename'),
+    h('button.quiet', { type: 'button', onclick: async () => {
+      const inside = await store.removeNotebook(notebook);
+      go('notes');
+      toast(inside.length ? 'Notebook removed. Its notes are still in Notes.' : 'Notebook removed', { label: 'Undo', run: async () => {
+        store.addNotebook(notebook);
+        for (const n of inside) await store.move(n, notebook);
+        go(bookRoute(notebook));
+      } });
+    } }, 'Remove notebook'),
+  ];
+
+  return h('div.page.wide', { 'data-title': heading },
+    !everything && h('a.back', { href: '#notes' }, icon('left'), 'Notes'),
     mobileTop(),
-    h('header.list-head', h('h1', tag ? `#${tag}` : 'Notes'),
-      h('button.primary', { type: 'button', onclick: () => create('note', tag ? { body: `\n\n#${tag}` } : {}) }, 'New note')),
-    input,
-    !tag && store.allTags().length ? h('div.chips', store.allTags().slice(0, 12).map(([t]) => h('a', { href: `#tag-${encodeURIComponent(t)}` }, `#${t}`))) : null,
-    results);
+    !settings().aiAsked && everything && welcome(),
+    h('header.list-head', h('h1', heading),
+      h('button.primary', { type: 'button', onclick: () => createHere() }, 'New note')),
+    manage && h('div.row.manage', manage),
+    input, shelf, chips?.children.length ? chips : null, tools, bar, results);
 }
 
 function journalPage() {
@@ -432,11 +625,11 @@ async function capture() {
     options = q
       ? [
           { icon: 'today', label: 'Add to today', hint: q, run: () => addToToday(q) },
-          { icon: 'plus', label: 'New note', hint: q, run: () => create('note', { title: q }) },
+          { icon: 'plus', label: 'New note', hint: q, run: () => createHere({ title: q }) },
           ...matches,
         ]
       : [
-          { icon: 'plus', label: 'New note', run: () => create('note') },
+          { icon: 'plus', label: 'New note', hint: place.notebook && `in ${place.notebook}`, run: () => createHere() },
           { icon: 'journal', label: 'New journal entry', run: () => create('journal') },
           ...matches,
         ];
@@ -478,14 +671,14 @@ addEventListener('pagehide', flush);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) flush();
   // Coming back the next morning should show the new day, not yesterday's page.
-  else if (['', '#today'].includes(location.hash) && shownDay !== toKey()) show();
+  else if (location.hash === '#today' && shownDay !== toKey()) show();
 });
 
 if (settings().theme !== 'system') applyTheme();
 await store.open();
 store.onSaveError(() => toast('Couldn’t save. This device may be out of space.'));
 store.onExternalChange(() => { if (!isEditing()) show(); });
-if (preview && !store.all().length) for (const n of preview.notes(store.make, addDays, toKey())) await store.save(n, { touch: false });
+if (preview) await preview.start(store, addDays, toKey());
 await show();
 
 if (!store.isPersistent()) toast('This browser isn’t allowing storage, so notes won’t be kept.');

@@ -36,6 +36,9 @@ const PATHS = {
   bullet: '<path d="M10 7h10M10 12h10M10 17h10M5 7h.01M5 12h.01M5 17h.01"/>',
   check: '<path d="M4 4h16v16H4zM8 12l3 3 5-6"/>',
   quote: '<path d="M5 5v14M10 8h9M10 12h9M10 16h6"/>',
+  book: '<path d="M7 3h12v18H7zM7 3H5v18h2M11 8h4"/>',
+  list: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  cards: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
   link: '<path d="M8 4H4v16h4M16 4h4v16h-4"/>',
 };
 export const icon = (name) =>
@@ -51,6 +54,23 @@ export function toast(message, action) {
   box.replaceChildren(h('span', message));
   if (action) box.append(h('button', { type: 'button', onclick: () => { box.replaceChildren(); action.run(); } }, action.label));
   timer = setTimeout(() => box.replaceChildren(), action ? 8000 : 4000);
+}
+
+/** Asks for a short piece of text. Resolves to '' when cancelled. */
+export function askText({ title, label, value = '', action }) {
+  return new Promise((resolve) => {
+    const input = h('input', { id: 'dialog-text', value, maxLength: 60, autocomplete: 'off' });
+    const dialog = h('dialog.confirm', { 'aria-label': title, onclose: () => { dialog.remove(); resolve(dialog.returnValue === 'yes' ? input.value.trim() : ''); } },
+      h('h2', title),
+      h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) dialog.close('yes'); } },
+        h('div.field', h('label', { for: 'dialog-text' }, label), input),
+        h('div.row',
+          h('button', { type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+          h('button.primary', { type: 'submit' }, action))));
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
 }
 
 /** Asks before something that can't be undone. */

@@ -90,3 +90,24 @@ test('trashing and restoring a daily note never loses writing', async () => {
   await store.restore(gone);
   assert.equal(store.daily('2026-01-02').body, 'second\n\nfirst');
 });
+
+test('notebooks can be made, renamed, searched and removed without losing notes', async () => {
+  const saved = new Map();
+  globalThis.localStorage = { getItem: (k) => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v) };
+  assert.equal(store.addNotebook('  House   jobs '), 'House jobs');
+  assert.equal(store.addNotebook('house JOBS'), 'House jobs');
+  store.addNotebook('Trips');
+  const note = store.make('note', { title: 'Shelves', body: 'cedar', notebook: 'House jobs' });
+  await store.save(note);
+  assert.deepEqual(store.notebooks(), [['House jobs', 1], ['Trips', 0]]);
+  assert.deepEqual(store.search('', { notebook: 'House jobs' }).map((n) => n.title), ['Shelves']);
+  assert.equal(store.search('house')[0].id, note.id);
+  await assert.rejects(store.renameNotebook('House jobs', 'trips'), /already have/);
+  await store.renameNotebook('House jobs', 'Home');
+  assert.equal(store.get(note.id).notebook, 'Home');
+  assert.equal(store.exportAll().notebooks.includes('Home'), true);
+  await store.removeNotebook('Home');
+  assert.equal(store.get(note.id).notebook, '');
+  assert.equal(store.search('', { type: 'note', notebook: '' }).some((n) => n.id === note.id), true);
+  assert.equal(store.clean({ ...note, notebook: { evil: 1 } }).notebook, '');
+});

@@ -16,9 +16,10 @@ Aurelius is a static site, so any static host can serve this folder. Once it is 
 
 ## What it does
 
+- **Notes** is where the app opens. Keep notes in notebooks, filter by `#tags`, pin the important ones, sort them, and view them as a list or cards. Select several to move them at once; on a computer you can also drag a note onto a notebook, and the notes around the open one stay beside it.
 - **Today** opens a note for the day. The soil layers above it show how much you wrote on recent days; tap one to go there.
 - **Write or find** (the + button, or Ctrl/⌘ K) is one box for adding a thought to today, starting a note, or finding one.
-- **Notes** support Markdown, checklists, `#tags` and `[[links to other notes]]`, with a "Mentioned in" list.
+- **Writing** supports Markdown, checklists, `#tags` and `[[links to other notes]]`, with a "Mentioned in" list.
 - **Journal** keeps entries by month and offers a question when you want one.
 - Trash with a 30-day restore, backup and import, Markdown export, light and dark themes.
 

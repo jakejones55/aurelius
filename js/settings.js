@@ -2,6 +2,8 @@
 const KEY = 'aurelius.settings';
 const defaults = {
   theme: 'system',
+  sort: 'edited',
+  view: 'list',
   ai: false,
   aiAsked: false,
   provider: 'anthropic',

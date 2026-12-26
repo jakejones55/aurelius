@@ -5,6 +5,7 @@ import { extractTags, extractLinks } from './markdown.js';
 const notes = new Map();
 const TYPES = ['note', 'daily', 'journal'];
 const TRASH_DAYS = 30;
+const SHELF = 'aurelius.notebooks';
 let db = null;
 const channel = 'BroadcastChannel' in globalThis ? new BroadcastChannel('aurelius') : null;
 channel?.unref?.(); // Lets the tests exit in Node.
@@ -65,7 +66,7 @@ export function make(type, fields = {}) {
   const date = fields.date || toKey();
   return {
     id: type === 'daily' ? `daily-${date}` : crypto.randomUUID(),
-    type, title: '', body: '', pinned: false, private: false, deleted: 0, created: now, updated: now, ...fields, date,
+    type, title: '', body: '', notebook: '', pinned: false, private: false, deleted: 0, created: now, updated: now, ...fields, date,
   };
 }
 
@@ -108,24 +109,89 @@ export async function restore(note) {
   return back;
 }
 
-export const allTags = () => {
+/* Notebooks. A note names the notebook it is in; the saved list only exists to remember empty ones. */
+
+function shelf() {
+  try {
+    const list = JSON.parse(localStorage.getItem(SHELF) || '[]');
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+  } catch { return []; }
+}
+function setShelf(list) {
+  try { localStorage.setItem(SHELF, JSON.stringify([...new Set(list)])); } catch { /* notebooks with notes still work */ }
+}
+
+export const tidyName = (name) => String(name).replace(/\s+/g, ' ').trim().slice(0, 60);
+
+/** Every notebook with its number of notes, in alphabetical order. */
+export function notebooks() {
+  const counts = new Map(shelf().map((name) => [name, 0]));
+  for (const n of all()) if (n.type === 'note' && n.notebook) counts.set(n.notebook, (counts.get(n.notebook) || 0) + 1);
+  return [...counts].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+/** Position in order of creation, used to give each notebook its own color. */
+export const notebookIndex = (name) => shelf().indexOf(name);
+
+export const findNotebook = (name) => notebooks().map(([n]) => n).find((n) => n.toLowerCase() === tidyName(name).toLowerCase());
+
+/** Adds a notebook, or returns the existing one with the same name. */
+export function addNotebook(name) {
+  const found = findNotebook(name);
+  if (found) return found;
+  const clean = tidyName(name);
+  if (clean) setShelf([...shelf(), clean]);
+  return clean;
+}
+
+export async function move(note, notebook) {
+  note.notebook = notebook;
+  await save(note, { touch: false });
+}
+
+export async function renameNotebook(from, to) {
+  const name = tidyName(to);
+  const clash = findNotebook(name);
+  if (!name || (clash && clash !== from)) throw new Error(name ? `You already have a notebook called “${clash}”.` : 'Give the notebook a name.');
+  setShelf(shelf().includes(from) ? shelf().map((x) => (x === from ? name : x)) : [...shelf(), name]);
+  for (const n of [...notes.values()]) if (n.notebook === from) await move(n, name);
+  return name;
+}
+
+/** Removes a notebook and returns its notes, which stay in Notes without a notebook. */
+export async function removeNotebook(name) {
+  const inside = [...notes.values()].filter((n) => n.notebook === name);
+  for (const n of inside) await move(n, '');
+  setShelf(shelf().filter((x) => x !== name));
+  return inside;
+}
+
+export const allTags = (list = all()) => {
   const counts = new Map();
-  for (const n of all()) for (const t of extractTags(n.body)) counts.set(t, (counts.get(t) || 0) + 1);
+  for (const n of list) for (const t of extractTags(n.body)) counts.set(t, (counts.get(t) || 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 };
 
-export function search(query, { type, tag } = {}) {
+const orders = {
+  edited: (a, b) => b.updated - a.updated,
+  created: (a, b) => b.created - a.created,
+  title: (a, b) => (a.title.trim() || a.body.trim()).localeCompare(b.title.trim() || b.body.trim(), undefined, { numeric: true }),
+};
+
+/** `notebook` may be a name, '' for notes without one, or undefined for any. */
+export function search(query, { type, tag, notebook, sort } = {}) {
+  const order = orders[sort] || orders.edited;
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   return all()
-    .filter((n) => (!type || n.type === type) && (!tag || extractTags(n.body).includes(tag)))
+    .filter((n) => (!type || n.type === type) && (notebook === undefined || (n.type === 'note' && (n.notebook || '') === notebook)) && (!tag || extractTags(n.body).includes(tag)))
     .map((n) => {
-      const title = `${n.title} ${n.type === 'note' ? '' : n.date}`.toLowerCase();
+      const title = `${n.title} ${n.type === 'note' ? n.notebook || '' : n.date}`.toLowerCase();
       const body = n.body.toLowerCase();
       if (!terms.every((t) => title.includes(t) || body.includes(t))) return null;
       return { n, score: terms.filter((t) => title.includes(t)).length };
     })
     .filter(Boolean)
-    .sort((a, b) => b.score - a.score || b.n.pinned - a.n.pinned || b.n.updated - a.n.updated)
+    .sort((a, b) => b.score - a.score || b.n.pinned - a.n.pinned || order(a.n, b.n))
     .map((x) => x.n);
 }
 
@@ -140,7 +206,7 @@ export function mentions(note) {
   return all().filter((n) => n.id !== note.id && extractLinks(n.body).some((l) => l.toLowerCase() === name));
 }
 
-export const exportAll = () => ({ app: 'aurelius', version: 1, exported: new Date().toISOString(), notes: all() });
+export const exportAll = () => ({ app: 'aurelius', version: 1, exported: new Date().toISOString(), notebooks: notebooks().map(([name]) => name), notes: all() });
 
 /** Checks an imported note field by field, so a damaged or hand-edited file can't break the app. */
 export function clean(raw) {
@@ -151,6 +217,7 @@ export function clean(raw) {
   return {
     id, type: raw.type, date: raw.date, body: raw.body,
     title: typeof raw.title === 'string' ? raw.title : '',
+    notebook: raw.type === 'note' && typeof raw.notebook === 'string' ? tidyName(raw.notebook) : '',
     pinned: raw.pinned === true, private: raw.private === true, deleted: 0,
     created: time(raw.created), updated: time(raw.updated),
   };
@@ -159,6 +226,7 @@ export function clean(raw) {
 /** Merges a backup. When a note exists in both places, the most recently edited one is kept. */
 export async function importAll(data) {
   if (!Array.isArray(data?.notes)) throw new Error('This file is not an Aurelius backup.');
+  if (Array.isArray(data.notebooks)) for (const name of data.notebooks) if (typeof name === 'string') addNotebook(name);
   let added = 0, skipped = 0;
   for (const raw of data.notes) {
     const note = clean(raw);

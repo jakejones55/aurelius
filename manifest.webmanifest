@@ -2,7 +2,7 @@
   "name": "Aurelius",
   "short_name": "Aurelius",
   "description": "A calm place for daily notes and journaling, with AI only if you want it.",
-  "start_url": "./#today",
+  "start_url": "./#notes",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f1f4f3",
