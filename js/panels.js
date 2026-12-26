@@ -46,7 +46,7 @@ export function templateDialog(create) {
   const dialog = sheet('Start from a template',
     h('ul.choices', templates().map((t) => h('li', h('button', { type: 'button', onclick: () => {
       dialog.close();
-      create({ title: fill(t.title), body: fill(t.body) });
+      create({ title: fill(t.title), body: fill(t.body), private: Boolean(t.private) });
     } }, icon('notes'), h('span', t.title))))),
     h('p.sheet-text', `To make your own, keep a note in a notebook called “${NOTEBOOK}”. {{date}} and {{time}} are filled in for you.`));
 }
@@ -110,7 +110,7 @@ export function safetySettings() {
     if (!store.isEncrypted()) return [
       h('p.hint', 'Encrypt the notes on this device with a passphrase, which you type each time you open Aurelius. If you forget it, nobody can get the notes back.'),
       h('div.row', button('Turn on encryption', async () => {
-        const passphrase = await askSecret({ title: 'Choose a passphrase', text: 'Write it down somewhere safe. There is no way to reset it.', action: 'Encrypt notes', again: true });
+        const passphrase = await askSecret({ title: 'Choose a passphrase', text: 'Write it down somewhere safe. There is no way to reset it. Backups you saved before this stay readable, so delete the ones you don’t need.', action: 'Encrypt notes', again: true });
         if (!passphrase) return;
         await flush();
         await store.encrypt(passphrase);
@@ -176,7 +176,7 @@ export function syncSettings() {
     } },
       field('sync-repo', 'Private repository', { placeholder: 'your-name/my-notes' }, outside('https://github.com/new', 'Make a new private repository'), ' just for this.'),
       field('sync-token', 'Access token', { type: 'password' }, outside('https://github.com/settings/personal-access-tokens/new', 'Make a fine-grained token'), ' for only that repository, with Contents set to “Read and write”.'),
-      field('sync-pass', 'Sync passphrase', { type: 'password' }, 'Encrypts your notes before they are sent. Use the same one on every device. It can’t be reset, so write it down.'),
+      field('sync-pass', 'Sync passphrase', { type: 'password' }, 'Encrypts your notes before they are sent. Use the same one on every device. It can’t be reset, so write it down. The token is kept in this browser, and is encrypted only if you turn on Encryption below.'),
       h('div.row', submit), message);
     return [
       h('p.hint', 'Keep notes the same on your phone and computer through a private GitHub repository you own. GitHub stores only encrypted files.'),

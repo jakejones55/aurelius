@@ -253,6 +253,34 @@ function fakeGitHub() {
       await page.waitForSelector('.results');
     },
 
+    async 'a new passphrase makes a new key, and locked templates make locked notes'() {
+      const page = await device(null);
+      const result = await page.evaluate(async (old) => {
+        const s = await import('./js/store.js'), c = await import('./js/crypto.js'), t = await import('./js/templates.js');
+        await s.save(s.make('note', { title: 'T', body: 'x', notebook: 'Templates', private: true }));
+        await s.encrypt(old);
+        const before = JSON.parse(await s.backup()).encrypted.info;
+        let refused = false;
+        await s.changePassphrase('wrong', 'another long phrase').catch(() => { refused = true; });
+        await s.changePassphrase(old, 'another long phrase');
+        const after = JSON.parse(await s.backup()).encrypted.info;
+        const keys = [await c.unwrapKey(before, old), await c.unwrapKey(after, 'another long phrase')].map(c.toBase64);
+        return { refused, changed: keys[0] !== keys[1], locked: t.templates()[0].private };
+      }, PASS);
+      assert.deepEqual(result, { refused: true, changed: true, locked: true });
+      await page.reload();
+      await page.fill('#unlock', 'another long phrase');
+      await page.click('text="Unlock"');
+      await page.waitForSelector('.results .row-link:has-text("T")');
+    },
+
+    async 'the app refuses to run inside another page'() {
+      const page = await device(null);
+      await page.route('**/frame.html', (r) => r.fulfill({ contentType: 'text/html', body: `<iframe src="${HOME}"></iframe>` }));
+      await page.goto(`${HOME}frame.html`);
+      await page.frameLocator('iframe').locator('h1:text("in its own tab")').waitFor();
+    },
+
     async 'two tabs agree about encryption'() {
       const one = await device(null);
       await write(one, 'Shared', 'text');

@@ -737,6 +737,11 @@ document.addEventListener('visibilitychange', () => {
 });
 
 if (settings().theme !== 'system') applyTheme();
+if (!preview && window.top !== window.self) {
+  // Another site showing Aurelius inside its own page could trick someone into pressing things.
+  main.replaceChildren(h('div.page', h('h1', 'Open Aurelius in its own tab'), h('p', h('a', { href: location.href, target: '_blank', rel: 'noopener' }, 'Open Aurelius'))));
+  await new Promise(() => {});
+}
 const how = await store.open({ onBlocked: () => main.replaceChildren(h('div.page', h('h1', 'Close other Aurelius tabs'), h('p', 'Aurelius was updated. Close its other tabs and windows to continue.'))) });
 if (how === 'locked') {
   document.body.classList.add('locked');

@@ -13,6 +13,6 @@ export const fill = (text, now = Date.now()) => text.replaceAll('{{date}}', full
 
 export function templates() {
   const book = store.findNotebook(NOTEBOOK);
-  const own = book ? store.search('', { notebook: book, sort: 'title' }).map((n) => ({ title: n.title.trim() || 'Untitled', body: n.body, own: true })) : [];
+  const own = book ? store.search('', { notebook: book, sort: 'title' }).map((n) => ({ title: n.title.trim() || 'Untitled', body: n.body, private: n.private, own: true })) : [];
   return [...own, ...STARTERS.filter((s) => !own.some((o) => o.title.toLowerCase() === s.title.toLowerCase()))];
 }

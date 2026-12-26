@@ -1,5 +1,5 @@
 // Passphrase encryption, built only on the browser's own Web Crypto.
-// A random key encrypts the data; the passphrase only wraps that key, so it can be changed cheaply.
+// A random key encrypts the data; the passphrase only wraps that key, so the passphrase itself is never stored.
 const ITERATIONS = 600000;
 const subtle = globalThis.crypto?.subtle;
 export const canEncrypt = () => Boolean(subtle);

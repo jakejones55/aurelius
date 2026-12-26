@@ -158,6 +158,13 @@ test('records from other devices are checked, and trashed daily notes keep their
   assert.deepEqual(store.cleanRecord({ id: 'abcdefgh', gone: true, rev: 4, body: 'x' }), { id: 'abcdefgh', gone: true, rev: 4 });
 });
 
+test('imported notes cannot use reserved ids', () => {
+  const note = { type: 'note', date: '2026-01-02', title: '', body: 'x', created: 1, updated: 1 };
+  assert.notEqual(store.clean({ ...note, id: '__proto__' }).id, '__proto__');
+  assert.doesNotMatch(store.clean({ ...note, id: 'daily-2026-01-02' }).id, /^daily/);
+  assert.equal(store.cleanRecord({ ...note, id: '__proto__', rev: 1 }), null);
+});
+
 test('files survive being packed, and repository names are read', () => {
   const file = { id: 'abcdefgh', name: 'é.png', type: 'image/png', at: 5, data: new Uint8Array([1, 2, 3]) };
   assert.deepEqual(store.unpackFile(store.packFile(file)), file);

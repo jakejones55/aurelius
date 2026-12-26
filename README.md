@@ -51,6 +51,8 @@ When it is on, you bring your own key for Claude or OpenAI, or point it at a mod
 - Notes are stored in the browser. Without sync they are on that one device only, so Aurelius reminds you to save a backup. Chrome and Edge on a computer can save one to a folder each day you use it.
 - Notes are not encrypted unless you turn on Encryption in Settings. Then notes, files, versions and backups need your passphrase. A forgotten passphrase can't be reset. Dates of daily notes stay visible in the browser's storage.
 - The AI key is never encrypted, and is left out of backups and sync.
+- The sync token is kept in the browser too, and is encrypted only while Encryption is on. If you lose a device, delete its token on GitHub.
+- Every site on the same address shares browser storage. On `name.github.io`, only publish other projects you trust.
 - Earlier versions stay on the device where they were made.
 
 ## Sync

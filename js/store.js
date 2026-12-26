@@ -8,6 +8,7 @@ const saved = new Map(); // id -> the title and body last written, to notice cha
 const gone = new Map(); // id -> when it was deleted for good, so sync can delete it elsewhere too
 const lastVersion = new Map(); // id -> time of its newest version
 const TYPES = ['note', 'daily', 'journal'];
+const isId = (id) => typeof id === 'string' && /^[\w-]{8,64}$/.test(id) && id !== '__proto__';
 const TRASH_DAYS = 30;
 const VERSION_GAP = 10 * 60e3;
 const VERSIONS_KEPT = 50;
@@ -217,10 +218,10 @@ export async function encrypt(passphrase) {
   await rekey(await useKey(raw), { id: 'vault', info, tag: crypto.randomUUID() });
 }
 export const decrypt = () => rekey(null, null);
+/** Also makes a new key, so an old backup and the old passphrase can't open anything written from now on. */
 export async function changePassphrase(from, to) {
-  const vault = await request(read('meta').get('vault'));
-  const { info } = await wrapKey(to, await unwrapKey(vault.info, from));
-  await write(['meta'], (s) => s('meta').put({ ...vault, info }));
+  await unwrapKey((await request(read('meta').get('vault'))).info, from);
+  await encrypt(to);
 }
 
 /** Deletes everything on this device. Only offered when the passphrase is forgotten. */
@@ -324,7 +325,7 @@ async function moveVersions(from, to) {
 /* Images and other files. A note points to one with (file:id). */
 
 function cleanFile(raw) {
-  if (!raw || !/^[\w-]{8,64}$/.test(raw.id) || !(raw.data instanceof Uint8Array)) return null;
+  if (!raw || !isId(raw.id) || !(raw.data instanceof Uint8Array)) return null;
   return {
     id: raw.id, data: raw.data, at: Number.isFinite(raw.at) ? raw.at : Date.now(),
     name: typeof raw.name === 'string' ? raw.name.slice(0, 200) : 'file',
@@ -388,7 +389,7 @@ export function record(id) {
 export function cleanRecord(raw) {
   if (!raw || typeof raw.id !== 'string' || !Number.isFinite(raw.rev)) return null;
   if (raw.id === 'shelf') return Array.isArray(raw.list) ? { id: 'shelf', rev: raw.rev, list: raw.list.filter((x) => typeof x === 'string').map(tidyName) } : null;
-  if (!/^[\w-]{8,64}$/.test(raw.id)) return null;
+  if (!isId(raw.id)) return null;
   if (raw.gone) return { id: raw.id, gone: true, rev: raw.rev };
   const note = clean(raw);
   return note && { ...note, id: raw.id, rev: raw.rev, deleted: Number.isFinite(raw.deleted) ? raw.deleted : 0 };
@@ -576,7 +577,7 @@ export function clean(raw) {
   if (!raw || typeof raw !== 'object' || !TYPES.includes(raw.type) || typeof raw.body !== 'string') return null;
   if (!isKey(raw.date)) return null;
   const time = (v) => (Number.isFinite(v) && v > 0 ? v : Date.now());
-  const id = raw.type === 'daily' ? `daily-${raw.date}` : /^[\w-]{8,64}$/.test(raw.id) ? raw.id : crypto.randomUUID();
+  const id = raw.type === 'daily' ? `daily-${raw.date}` : isId(raw.id) && !raw.id.startsWith('daily-') ? raw.id : crypto.randomUUID();
   return {
     id, type: raw.type, date: raw.date, body: raw.body,
     title: typeof raw.title === 'string' ? raw.title : '',
