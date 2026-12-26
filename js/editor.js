@@ -1,6 +1,7 @@
 // Writing view (plain Markdown) and reading view (rendered) for one note.
 import { h, icon, toast } from './ui.js';
 import { render, toggleTask } from './markdown.js';
+import { keepFiles, showImages, saveFile } from './files.js';
 import * as store from './store.js';
 
 let flushCurrent = null;
@@ -97,6 +98,14 @@ export function editor(note, { title = false, placeholder = '', focus = false, o
       status.textContent = 'Couldn’t save';
     }
   };
+  const addFiles = async (files) => {
+    const text = files.length ? await keepFiles(files) : '';
+    if (!text) return;
+    if (!area.isConnected) write();
+    area.focus();
+    const lead = area.selectionStart > lineBounds(area)[0] ? '\n' : '';
+    insert(area, `${lead}${text}\n`);
+  };
   const changed = () => {
     note.body = area.value;
     if (heading) note.title = heading.value;
@@ -115,6 +124,19 @@ export function editor(note, { title = false, placeholder = '', focus = false, o
   };
   area.addEventListener('input', () => { changed(); grow(); });
   area.addEventListener('keydown', (e) => onKey(e, area, read));
+  area.addEventListener('paste', (e) => {
+    // Copying from a document can bring both text and a picture of it. The text is what was meant.
+    if (!e.clipboardData.files.length || e.clipboardData.types.includes('text/plain')) return;
+    e.preventDefault();
+    addFiles([...e.clipboardData.files]);
+  });
+  root.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  root.addEventListener('drop', (e) => {
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    addFiles([...e.dataTransfer.files]);
+  });
+  const chooser = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { addFiles([...chooser.files]); chooser.value = ''; } });
   heading?.addEventListener('input', changed);
   heading?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); write(); }
@@ -130,7 +152,8 @@ export function editor(note, { title = false, placeholder = '', focus = false, o
     tool('check', 'Checklist', () => toggleLines(area, '- [ ] ')),
     tool('quote', 'Quote', () => toggleLines(area, '> ')),
     tool('link', 'Link to a note', () => wrap(area, '[[', ']]')),
-    status,
+    tool('image', 'Add an image or file', () => chooser.click()),
+    chooser, status,
     h('button.done', { type: 'button', onclick: () => read() }, 'Done'));
 
   const view = h('div.prose', {
@@ -138,7 +161,9 @@ export function editor(note, { title = false, placeholder = '', focus = false, o
       const el = e.target;
       const wiki = el.closest('[data-wiki]');
       const tag = el.closest('[data-tag]');
-      if (wiki) onWiki(wiki.dataset.wiki);
+      const file = el.closest('button[data-file]');
+      if (file) saveFile(file.dataset.file);
+      else if (wiki) onWiki(wiki.dataset.wiki);
       else if (tag) onTag(tag.dataset.tag);
       else if (el.matches('input[data-line]')) {
         note.body = toggleTask(note.body, Number(el.dataset.line));
@@ -161,6 +186,7 @@ export function editor(note, { title = false, placeholder = '', focus = false, o
     saveNow();
     if (!note.body.trim()) { area.blur(); return; }
     view.innerHTML = render(note.body);
+    showImages(view);
     root.classList.remove('writing');
     root.replaceChildren(...[heading, view, edit].filter(Boolean));
   }
@@ -177,7 +203,25 @@ export function editor(note, { title = false, placeholder = '', focus = false, o
 
   return {
     el: root,
-    setBody(text) {
+    /** Shows the note as it is now, after sync or another tab changed it. */
+    refresh() {
+      if (heading && heading.value !== note.title) heading.value = note.title;
+      if (root.classList.contains('writing')) {
+        if (area.value === note.body) return;
+        const { selectionStart: a, selectionEnd: b } = area;
+        area.value = note.body;
+        area.setSelectionRange(a, b);
+        grow();
+      } else {
+        area.value = note.body;
+        view.innerHTML = render(note.body);
+        showImages(view);
+      }
+    },
+    setBody(text, name = note.title) {
+      if (note.body !== text) store.snapshot(note).catch(() => {});
+      note.title = name;
+      if (heading) heading.value = name;
       note.body = text;
       area.value = text;
       timer = timer || setTimeout(saveNow, 0);

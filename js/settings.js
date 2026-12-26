@@ -11,6 +11,8 @@ const defaults = {
   models: {},
   localUrl: 'http://localhost:11434/v1',
   aiJournal: false,
+  backupAt: 0,
+  backupSnooze: 0,
 };
 
 let current = { ...defaults };

@@ -1,17 +1,21 @@
-import { h, icon, iconButton, toast, confirmDialog, askText } from './ui.js';
+import { h, icon, iconButton, toast, confirmDialog, askText, askSecret } from './ui.js';
 import { toKey, isKey, addDays, longDate, fullDate, shortDate, monthYear, weekdayShort, clock, fromKey, stripDays } from './dates.js';
 import { excerpt, countWords, extractTags } from './markdown.js';
 import { settings, update, applyTheme } from './settings.js';
 import { editor, flush, isEditing } from './editor.js';
 import { openAsk, closeAsk, leaveNote } from './ask.js';
 import { PROMPTS } from './prompts.js';
+import { historyDialog, templateDialog, unlockPage, safetySettings, syncSettings } from './panels.js';
+import { download } from './files.js';
+import * as backup from './backup.js';
+import * as sync from './sync.js';
 import * as store from './store.js';
 import * as ai from './ai.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
 const preview = globalThis.AURELIUS_PREVIEW || null;
-let open = null; // { note, setBody } while a note is on screen
+let open = null; // { note, setBody, refresh } while a note is on screen
 let shownDay = toKey();
 let place = {}; // the notebook or tag last looked at, so the side list and new notes match it
 let fresh = null; // id of a note that was just created, so it opens ready to type
@@ -43,7 +47,8 @@ const bookRoute = (name) => (name ? `notebook-${encodeURIComponent(name)}` : 'un
 const openTag = (tag) => go(`tag-${encodeURIComponent(tag)}`);
 const askHooks = { openNote, onWiki: followWiki, goSettings: () => go('options') };
 
-async function show() {
+async function show({ keepPlace = false } = {}) {
+  const y = scrollY;
   await flush();
   leaveNote();
   dropEmpty();
@@ -63,7 +68,7 @@ async function show() {
   else if (route === 'trash') page = trashPage();
   else page = missingPage();
   main.replaceChildren(page);
-  scrollTo(0, 0);
+  scrollTo(0, keepPlace ? y : 0);
   document.title = `${page.dataset.title || 'Aurelius'} – Aurelius`;
   drawNav(route);
 }
@@ -191,6 +196,7 @@ function noteActions(note, refresh) {
     return b;
   };
   return [
+    store.isPersistent() && iconButton('history', 'Earlier versions', async () => { await flush(); historyDialog(note, (v) => bringBack(note, v)); }),
     note.type === 'note' && toggle('pinned', 'pin', 'Pinned', 'Not pinned'),
     settings().ai && toggle('private', 'lock', 'Kept from AI', 'AI can read this when you ask'),
     iconButton('trash', 'Move to trash', async () => {
@@ -202,6 +208,14 @@ function noteActions(note, refresh) {
       toast('Moved to trash', { label: 'Undo', run: async () => openNote(await store.restore(gone)) });
     }),
   ];
+}
+
+function bringBack(note, version) {
+  if (open?.note !== note) return;
+  const { title, body } = note;
+  const { setBody } = open;
+  setBody(version.body, version.title);
+  toast('Brought back', { label: 'Undo', run: () => setBody(body, title) });
 }
 
 function mentionsOf(note) {
@@ -245,7 +259,7 @@ function dayPage(date) {
     onWiki: followWiki, onTag: openTag,
     onSaved: () => strip.replaceChildren(strata(date)),
   });
-  open = { note, setBody: ed.setBody };
+  open = { note, setBody: ed.setBody, refresh: ed.refresh };
   const others = store.all().filter((n) => n.type !== 'daily' && n.date === date).sort((a, b) => a.created - b.created);
   const picker = h('input', { type: 'date', id: 'day-picker', value: date, 'aria-label': 'Go to a date', onchange: (e) => isKey(e.target.value) && go(e.target.value === today ? 'today' : `day-${e.target.value}`) });
   return h('div.page', { 'data-title': date === today ? 'Today' : longDate(date) },
@@ -283,7 +297,7 @@ function notePage(note) {
     onWiki: followWiki, onTag: openTag,
   });
   fresh = null;
-  open = { note, setBody: ed.setBody };
+  open = { note, setBody: ed.setBody, refresh: ed.refresh };
   const isNote = note.type === 'note';
   if (isNote && place.notebook !== undefined && place.notebook !== (note.notebook || '')) place = {};
   const backTo = !isNote ? 'journal' : place.notebook !== undefined ? bookRoute(place.notebook) : place.tag ? `tag-${encodeURIComponent(place.tag)}` : 'notes';
@@ -435,9 +449,34 @@ function notesPage(at = {}) {
     mobileTop(),
     !settings().aiAsked && everything && welcome(),
     h('header.list-head', h('h1', heading),
-      h('button.primary', { type: 'button', onclick: () => createHere() }, 'New note')),
+      h('div.row',
+        h('button.quiet', { type: 'button', onclick: () => templateDialog((fields) => createHere(place.tag ? { ...fields, body: `${fields.body}\n\n#${place.tag}` } : fields)) }, 'From a template'),
+        h('button.primary', { type: 'button', onclick: () => createHere() }, 'New note'))),
+    everything && backupNote(),
     manage && h('div.row.manage', manage),
     input, shelf, chips?.children.length ? chips : null, tools, bar, results);
+}
+
+/** A quiet line above the notes when they haven't been backed up for a while. */
+function backupNote() {
+  const box = h('div.reminder', { hidden: true });
+  if (preview) return box;
+  backup.reminder({ synced: sync.status.on && !sync.status.error }).then((r) => {
+    if (!r) return;
+    const act = async () => {
+      try {
+        if (r.kind === 'file') await backup.saveBackup();
+        else if (!(await backup.allowFolder())) return;
+        box.hidden = true;
+        toast('Backup saved');
+      } catch { toast('The backup couldn’t be saved.'); }
+    };
+    box.replaceChildren(h('p', r.text), h('div.row',
+      h('button', { type: 'button', onclick: act }, r.kind === 'file' ? 'Save a backup' : 'Allow'),
+      h('button.quiet', { type: 'button', onclick: () => { update({ backupSnooze: Date.now() + 7 * 864e5 }); box.hidden = true; } }, 'Not now')));
+    box.hidden = false;
+  });
+  return box;
 }
 
 function journalPage() {
@@ -478,12 +517,6 @@ const missingPage = () => h('div.page', { 'data-title': 'Not found' }, mobileTop
 
 /* Settings */
 
-function download(name, type, text) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  h('a', { href: url, download: name }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 const asMarkdown = () => store.all()
   .sort((a, b) => a.date.localeCompare(b.date))
   .map((n) => `# ${nameOf(n)}\n\n${n.type === 'note' ? 'Note' : n.type === 'daily' ? 'Daily note' : 'Journal'}, ${n.date}\n\n${n.body.trim()}\n`)
@@ -497,6 +530,11 @@ async function importFiles(files) {
       if (/\.json$/i.test(file.name)) {
         let data;
         try { data = JSON.parse(text); } catch { throw new Error(`${file.name} is damaged and can’t be read.`); }
+        if (data?.encrypted) {
+          const passphrase = await askSecret({ title: 'Open this backup', text: 'It is encrypted with the passphrase you had when it was saved.', action: 'Open' });
+          if (!passphrase) continue;
+          data = await store.openBackup(data.encrypted, passphrase);
+        }
         const r = await store.importAll(data);
         added += r.added; skipped += r.skipped;
       } else {
@@ -569,7 +607,7 @@ function aiSettings(redraw) {
   return h('section.setting',
     h('h2', 'AI'),
     h('label.switch', h('input', { type: 'checkbox', role: 'switch', id: 'ai-on', checked: s.ai, onchange: (e) => { set({ ai: e.target.checked, aiAsked: true }); document.getElementById('ai-on')?.focus(); } }), h('span', 'Use AI in Aurelius')),
-    h('p.hint', s.ai ? 'Notes are sent only when you ask something. Lock a note to keep it out entirely.' : 'AI is off. Nothing you write leaves this device.'),
+    h('p.hint', s.ai ? 'Notes are sent only when you ask something. Lock a note to keep it out entirely.' : sync.status.on ? 'AI is off. Your notes go only to your own sync repository, encrypted.' : 'AI is off. Nothing you write leaves this device.'),
     s.ai && preview && h('p.notice', 'This is a preview, so AI can’t connect here. Please don’t enter a key. It works in the full app.'),
     s.ai && !preview && h('fieldset', h('legend', 'Provider'),
       Object.entries(ai.PROVIDERS).map(([id, x]) => radio('provider', id, s.provider, id === 'local' ? x.name : `${x.name} (${x.company})`, (provider) => set({ provider })))),
@@ -590,12 +628,13 @@ function settingsPage() {
       [['system', 'Match device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => radio('theme', v, settings().theme, l, (theme) => update({ theme }))))),
     h('section.setting', h('h2', 'Your notes'),
       h('p.hint', store.isPersistent()
-        ? `${count} ${count === 1 ? 'note is' : 'notes are'} stored in this browser, on this device only. Clearing the browser’s data removes them, so save a backup now and then.`
+        ? `${count} ${count === 1 ? 'note is' : 'notes are'} stored in this browser, and clearing the browser’s data removes them. ${settings().backupAt ? `Last backup: ${shortDate(settings().backupAt)}.` : 'They have never been backed up.'}`
         : 'This browser isn’t allowing storage, so notes will be lost when you close the page.'),
       !preview && h('div.row',
-        h('button', { type: 'button', onclick: async () => { await flush(); download(`aurelius-${toKey()}.json`, 'application/json', JSON.stringify(store.exportAll(), null, 2)); } }, 'Save a backup'),
+        h('button', { type: 'button', onclick: async () => { await flush(); await backup.saveBackup(); } }, 'Save a backup'),
         h('button', { type: 'button', onclick: async () => { await flush(); download(`aurelius-${toKey()}.md`, 'text/markdown', asMarkdown()); } }, 'Export as Markdown')),
-      h('div.row', h('button', { type: 'button', onclick: () => file.click() }, 'Import'), file, h('a.button.only-small', { href: '#trash' }, 'Trash'))));
+      h('div.row', h('button', { type: 'button', onclick: () => file.click() }, 'Import'), file, h('a.button.only-small', { href: '#trash' }, 'Trash'))),
+    !preview && store.isPersistent() && [syncSettings(), safetySettings()]);
 }
 
 /* Write or find */
@@ -659,6 +698,29 @@ async function capture() {
   input.focus();
 }
 
+/** Another tab or device changed notes. The page follows, without getting in the way of typing. */
+function external(ids) {
+  if (!open) {
+    const busy = document.querySelector('dialog[open], .select-bar:not([hidden])') || document.getElementById('search')?.value || location.hash === '#options';
+    if (busy) drawNav(location.hash.slice(1) || 'notes');
+    else show({ keepPlace: true });
+    return;
+  }
+  const { note } = open;
+  const now = store.get(note.id);
+  if (now && now !== note) { // This day's note was started elsewhere while it was empty here.
+    const typed = note.body.trim() ? note.body : '';
+    Object.assign(note, now, typed ? { body: `${now.body.trimEnd()}\n\n${typed}` } : {});
+    store.save(note, { touch: false }).catch(() => {});
+    open.refresh();
+  } else if (ids.includes(note.id)) {
+    if (!now && note.type === 'daily') { open.setBody(''); return; }
+    if (!now || now.deleted) { show(); return; }
+    open.refresh();
+  } else if (ids.some((id) => note.body.includes(id))) open.refresh(); // An image arrived.
+  if (!isEditing()) drawNav(location.hash.slice(1) || 'notes');
+}
+
 /* Start */
 
 document.getElementById('capture-fab').append(icon('plus'));
@@ -675,14 +737,23 @@ document.addEventListener('visibilitychange', () => {
 });
 
 if (settings().theme !== 'system') applyTheme();
-await store.open();
+const how = await store.open({ onBlocked: () => main.replaceChildren(h('div.page', h('h1', 'Close other Aurelius tabs'), h('p', 'Aurelius was updated. Close its other tabs and windows to continue.'))) });
+if (how === 'locked') {
+  document.body.classList.add('locked');
+  await unlockPage(main);
+  document.body.classList.remove('locked');
+}
 store.onSaveError(() => toast('Couldn’t save. This device may be out of space.'));
-store.onExternalChange(() => { if (!isEditing()) show(); });
+store.onExternalChange(external);
 if (preview) await preview.start(store, addDays, toKey());
 await show();
 
 if (!store.isPersistent()) toast('This browser isn’t allowing storage, so notes won’t be kept.');
 if (!preview) {
   navigator.storage?.persist?.().catch(() => {});
+  if (store.isPersistent()) {
+    sync.start({ flush, onError: (message) => toast(`Sync: ${message}`) });
+    backup.start();
+  }
   if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 }

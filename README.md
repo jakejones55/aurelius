@@ -12,7 +12,16 @@ npm start
 
 Open http://localhost:4173. Run the tests with `npm test`.
 
-Aurelius is a static site, so any static host can serve this folder. Once it is on an `https://` address you can add it to a phone's home screen, and it works offline.
+`npm run test:browser` tries the whole app in a real browser, and needs Playwright.
+
+## Put it online
+
+`npm run build` copies the app into `dist/`, which any static host can serve. Once it is on an `https://` address you can add it to a phone's home screen, and it works offline. The address is public, but your notes are never part of the site.
+
+- **GitHub Pages:** in the repository choose Settings, Pages, Source, GitHub Actions. Then run "Publish" from the Actions tab. A private repository needs a paid GitHub plan for this.
+- **Cloudflare Pages or Netlify:** connect the repository, with `npm run build` as the build command and `dist` as the output folder. These work with private repositories on their free plans.
+
+Notes belong to the address they were written at. To move them to a new address, save a backup and import it there, or use sync.
 
 ## What it does
 
@@ -21,6 +30,9 @@ Aurelius is a static site, so any static host can serve this folder. Once it is 
 - **Write or find** (the + button, or Ctrl/⌘ K) is one box for adding a thought to today, starting a note, or finding one.
 - **Writing** supports Markdown, checklists, `#tags` and `[[links to other notes]]`, with a "Mentioned in" list.
 - **Journal** keeps entries by month and offers a question when you want one.
+- **Images and files** can be pasted, dropped or picked. Photos are made smaller, which also removes their location.
+- **Templates** for new notes. Any note in a notebook called "Templates" becomes one.
+- **Earlier versions** of each note, to look at and bring back.
 - Trash with a 30-day restore, backup and import, Markdown export, light and dark themes.
 
 ## AI is a choice
@@ -36,8 +48,20 @@ When it is on, you bring your own key for Claude or OpenAI, or point it at a mod
 
 ## Good to know
 
-- Notes are stored in the browser on one device. There is no account or sync yet, so save a backup now and then.
-- Notes and the API key are not encrypted. Anyone who can use the browser profile can read them. The key is left out of backups.
+- Notes are stored in the browser. Without sync they are on that one device only, so Aurelius reminds you to save a backup. Chrome and Edge on a computer can save one to a folder each day you use it.
+- Notes are not encrypted unless you turn on Encryption in Settings. Then notes, files, versions and backups need your passphrase. A forgotten passphrase can't be reset. Dates of daily notes stay visible in the browser's storage.
+- The AI key is never encrypted, and is left out of backups and sync.
+- Earlier versions stay on the device where they were made.
+
+## Sync
+
+Sync keeps devices the same through a **private GitHub repository you own**. There is no Aurelius server.
+
+1. Make a new, empty, private repository just for notes. Don't use the one that holds this code.
+2. Make a fine-grained access token for only that repository, with Contents set to "Read and write".
+3. In Settings, Sync, enter both and a sync passphrase. Do the same on each device, with the same passphrase.
+
+Everything is encrypted on your device first. GitHub can see when you sync and how large the files are, but not what they say. Because Git keeps history, notes and files you delete remain there, encrypted, until you delete the repository. When a note changes on two devices before they sync, the newer one stays and the other is kept beside it as "(other version)".
 
 ## Where things are
 
@@ -47,6 +71,9 @@ When it is on, you bring your own key for Claude or OpenAI, or point it at a mod
 | `js/editor.js` | Writing and reading a note |
 | `js/ask.js`, `js/ai.js` | The Ask panel, and the AI providers |
 | `js/store.js` | Saving, search, trash, backup |
+| `js/sync.js`, `js/crypto.js` | Sync and merging, and encryption |
+| `js/backup.js`, `js/files.js`, `js/templates.js` | Backups, images and files, templates |
+| `js/panels.js` | Dialogs and settings for the features above |
 | `js/markdown.js` | Markdown to safe HTML |
 | `css/app.css` | The whole design; colors are at the top |
 
