@@ -39,6 +39,8 @@ const PATHS = {
   book: '<path d="M7 3h12v18H7zM7 3H5v18h2M11 8h4"/>',
   list: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   cards: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
+  image: '<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/><circle cx="15.500" cy="9" r="1.200"/>',
+  history: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/>',
   link: '<path d="M8 4H4v16h4M16 4h4v16h-4"/>',
 };
 export const icon = (name) =>
@@ -70,6 +72,31 @@ export function askText({ title, label, value = '', action }) {
     document.body.append(dialog);
     dialog.showModal();
     input.select();
+  });
+}
+
+/** Asks for a passphrase. With `again`, it is typed twice. Resolves to '' when cancelled. */
+export function askSecret({ title, text, action, again = false }) {
+  return new Promise((resolve) => {
+    const field = (id, label) => [h('label', { for: id }, label), h('input', { id, type: 'password', autocomplete: again ? 'new-password' : 'current-password' })];
+    const first = h('div.field', field('secret', 'Passphrase'));
+    const second = again && h('div.field', field('secret-again', 'Type it again'));
+    const problem = h('p.error', { role: 'alert' });
+    const dialog = h('dialog.confirm', { 'aria-label': title, onclose: () => { dialog.remove(); resolve(dialog.returnValue === 'yes' ? first.querySelector('input').value : ''); } },
+      h('h2', title), text && h('p', text),
+      h('form', { onsubmit: (e) => {
+        e.preventDefault();
+        const value = first.querySelector('input').value;
+        if (!value) return;
+        if (again && value.length < 10) problem.textContent = 'Use at least 10 characters. A few unrelated words work well.';
+        else if (again && value !== second.querySelector('input').value) problem.textContent = 'The two don’t match.';
+        else dialog.close('yes');
+      } }, first, second, problem,
+        h('div.row',
+          h('button', { type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+          h('button.primary', { type: 'submit' }, action))));
+    document.body.append(dialog);
+    dialog.showModal();
   });
 }
 

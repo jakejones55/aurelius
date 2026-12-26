@@ -1,11 +1,13 @@
 // A small Markdown renderer. All text is escaped before any markup is added, only
-// http(s) and mailto links are allowed, and images are never loaded.
+// http(s) and mailto links are allowed, and images from the web are never loaded.
+// Images and files kept in Aurelius are written as ![name](file:id) and [name](file:id).
 
 export const escapeHtml = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const TAG = /(^|[\s(])#(\p{L}[\p{L}\p{N}_/-]*)/gu;
 const WIKI = /\[\[([^[\]\n]+)\]\]/g;
+const FILE = /(!?)\[([^\]\n]*)\]\(file:([\w-]{8,64})\)/g;
 const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s?)/;
 
 const withoutCode = (src) => src.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ');
@@ -18,12 +20,16 @@ export function extractLinks(src) {
   return [...new Set([...withoutCode(src).matchAll(WIKI)].map((m) => m[1].trim()))];
 }
 
-export const countWords = (src) => (src.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
+/** Ids of the images and files a note uses. */
+export const extractFiles = (src) => [...new Set([...withoutCode(src).matchAll(FILE)].map((m) => m[3]))];
+
+export const countWords = (src) => (src.replace(FILE, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
 
 /** Plain-text preview used in lists. */
 export function excerpt(src, max = 160) {
   const text = src
     .replace(/```[a-z]*\n?/gi, '')
+    .replace(FILE, '$2')
     .replace(/^\s*(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '')
     .replace(/^\s*\[[ xX]\]\s*/gm, '')
     .replace(WIKI, '$1')
@@ -52,6 +58,9 @@ function inline(raw) {
   s = s.replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${escapeHtml(code)}</code>`));
   s = s.replace(WIKI, (_, t) =>
     keep(`<button type="button" class="wiki" data-wiki="${escapeHtml(t.trim())}">${escapeHtml(t.trim())}</button>`));
+  s = s.replace(FILE, (_, image, name, id) => keep(image
+    ? `<img data-file="${id}" alt="${escapeHtml(name)}">`
+    : `<button type="button" class="file" data-file="${id}">${escapeHtml(name || 'File')}</button>`));
   s = s.replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (_, label, url) => anchor(escapeHtml(url), label));
   s = s.replace(/\bhttps?:\/\/[^\s<>"\u0000]+[^\s<>"\u0000.,;:!?)\]]/g, (url) =>
     keep(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`));

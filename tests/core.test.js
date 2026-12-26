@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { render, extractTags, extractLinks, toggleTask, excerpt, countWords } from '../js/markdown.js';
+import { render, extractTags, extractLinks, toggleTask, excerpt, countWords, extractFiles } from '../js/markdown.js';
 import { isKey, addDays, stripDays } from '../js/dates.js';
 import { pickNotes, canShare, events, systemPrompt } from '../js/ai.js';
+import * as crypt from '../js/crypto.js';
+import { compare, readRepo } from '../js/sync.js';
+import { fill } from '../js/templates.js';
 import * as store from '../js/store.js';
 
 test('markdown escapes HTML and refuses unsafe links', () => {
@@ -110,4 +113,59 @@ test('notebooks can be made, renamed, searched and removed without losing notes'
   assert.equal(store.get(note.id).notebook, '');
   assert.equal(store.search('', { type: 'note', notebook: '' }).some((n) => n.id === note.id), true);
   assert.equal(store.clean({ ...note, notebook: { evil: 1 } }).notebook, '');
+});
+
+test('images and files kept in notes are shown, and web images are not', () => {
+  const id = 'a1b2c3d4-0000';
+  assert.equal(render(`![A "cat"](file:${id})`), `<p><img data-file="${id}" alt="A &quot;cat&quot;"></p>`);
+  assert.match(render(`[plan.pdf](file:${id})`), /<button type="button" class="file" data-file="a1b2c3d4-0000">plan\.pdf/);
+  assert.doesNotMatch(render('![x](https://e.com/x.png) ![y](file:../../x)'), /<img/);
+  assert.deepEqual(extractFiles(`![a](file:${id}) \`[b](file:zzzzzzzzz)\``), [id]);
+  assert.equal(excerpt(`![Cat](file:${id}) sat`), 'Cat sat');
+  assert.equal(countWords(`![Cat](file:${id}) sat`), 1);
+});
+
+test('encryption opens only with the right passphrase and in the right place', async () => {
+  const { raw, info } = await crypt.wrapKey('correct horse battery');
+  await assert.rejects(crypt.unwrapKey(info, 'wrong'), /isn’t right/);
+  await assert.rejects(crypt.unwrapKey({ ...info, iterations: 1e12 }, 'x'), /damaged/);
+  assert.deepEqual(await crypt.unwrapKey(info, 'correct horse battery'), raw);
+  const key = await crypt.useKey(raw);
+  const box = await crypt.seal(key, await crypt.zip(crypt.toBytes('héllo')), 'a');
+  assert.equal(crypt.toText(await crypt.unzip(await crypt.unseal(key, box, 'a'))), 'héllo');
+  await assert.rejects(crypt.unseal(key, box, 'b'));
+  const { info: again } = await crypt.wrapKey('a new passphrase', raw);
+  assert.deepEqual(await crypt.unwrapKey(again, 'a new passphrase'), raw);
+});
+
+test('sync decides who changed a note, and distrusts out-of-date replies', () => {
+  const at = (rev) => ({ rev });
+  assert.equal(compare(undefined, at(1)), 'theirs');
+  assert.equal(compare(at(5), at(5), 1), 'same');
+  assert.equal(compare(at(5), at(9), 5), 'theirs');
+  assert.equal(compare(at(9), at(5), 5), 'mine');
+  assert.equal(compare(at(9), at(8), 5), 'both');
+  assert.equal(compare(at(9), at(5), 9), 'stale');
+  assert.equal(compare(at(9), at(8), undefined), 'both');
+});
+
+test('records from other devices are checked, and trashed daily notes keep their own id', () => {
+  const daily = { id: 'abcdefgh-1', type: 'daily', date: '2026-01-02', title: '', body: 'x', created: 1, updated: 1, deleted: 7, rev: 3 };
+  assert.equal(store.cleanRecord(daily).id, 'abcdefgh-1');
+  assert.equal(store.cleanRecord(daily).deleted, 7);
+  assert.equal(store.cleanRecord({ ...daily, id: '../evil' }), null);
+  assert.equal(store.cleanRecord({ ...daily, rev: 'x' }), null);
+  assert.deepEqual(store.cleanRecord({ id: 'abcdefgh', gone: true, rev: 4, body: 'x' }), { id: 'abcdefgh', gone: true, rev: 4 });
+});
+
+test('files survive being packed, and repository names are read', () => {
+  const file = { id: 'abcdefgh', name: 'é.png', type: 'image/png', at: 5, data: new Uint8Array([1, 2, 3]) };
+  assert.deepEqual(store.unpackFile(store.packFile(file)), file);
+  assert.equal(readRepo('https://github.com/me/my-notes.git'), 'me/my-notes');
+  assert.equal(readRepo('me/notes'), 'me/notes');
+  assert.equal(readRepo('me/notes/../../user'), '');
+});
+
+test('templates fill in the date and time', () => {
+  assert.doesNotMatch(fill('{{date}} {{time}} {{date}}'), /\{\{/);
 });
